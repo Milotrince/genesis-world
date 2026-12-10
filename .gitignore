@@ -157,3 +157,4 @@ outputs/
 
 # Local benchmark archive (not versioned)
 /benchmarks/
+*.tmp

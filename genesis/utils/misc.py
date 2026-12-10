@@ -1752,3 +1752,11 @@ def assign_indexed_tensor(
         # Try extended broadcasting as a fallback to avoid slowing down the hot path
         indexed_shape = get_indexed_shape(tensor.shape, indices) if indices else tensor.shape
         tensor[indices] = broadcast_tensor(value, tensor.dtype, indexed_shape, dim_names)
+
+
+def get_entity_name(entity):
+    # print(entity)
+    try:
+        return getattr(entity, "name", "unknown")
+    except Exception:
+        return "unknown"
