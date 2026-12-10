@@ -184,4 +184,4 @@ jobs:
           GUIDELINES_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
           GUIDELINES_BOT_SINCE: ${{ vars.GUIDELINES_BOT_SINCE }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
-        run: python .github/workflows/scripts/guidelines_bot.py "$NUMBER"
+        run: python .github/workflows/scripts/guidelines_bot.py "$NUMBER" --include-collaborators
