@@ -1,0 +1,40 @@
+genesis/engine/solvers/rigid/collider/contact.py
+  s_5248149eef81be::t_dbd736bf711454 464,497,513,517,544,558
+tests/rigid/test_api.py
+  s_5248149eef81be::t_c7708c0ae6103f 1426-1434,1438-1440,1443-1445,1449-1450,1452,1455,1458-1459,1461-1464,1467-1470
+  s_841968a1a02a98::t_d3cbfce82cafa2 1414-1425
+genesis/engine/state_change.py
+  s_5248149eef81be::t_e20a276b10a62d 233-234,236,238-248,250,252-256,258
+  s_5248149eef81be::t_8c3467bd0e1a3e 427-435,737,948,959,975-980,1494
+genesis/engine/solvers/rigid/collider/collider.py
+  s_5248149eef81be::t_389ad3aec9be02 1243-1245
+  s_5248149eef81be::t_cd7fec4f12e5e2 26,969,1033,1077
+  s_5248149eef81be::t_027585c2636a07 977,980
+  s_5248149eef81be::t_6be68fa55c455d 1119-1121,1124
+genesis/utils/misc.py
+  s_5248149eef81be::t_e99357c9e58129 1458
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2685bbcb70d3df3a34a528eab85f4410ef0fe33",
+  "prompts": {},
+  "sessions": {
+    "s_5248149eef81be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26657-f89b-78c2-970b-59c9cd0742f9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_841968a1a02a98": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2666f-4b27-7743-96d5-aff79cb01d9a",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
