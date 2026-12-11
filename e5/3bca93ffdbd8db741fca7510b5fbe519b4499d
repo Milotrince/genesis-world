@@ -1,0 +1,24 @@
+genesis/engine/solvers/rigid/collider/contact.py
+  s_5248149eef81be::t_791b23138584d1 463-485,489-502,513-530,532,538-549,558
+genesis/engine/solvers/rigid/collider/collider.py
+  s_5248149eef81be::t_85b111b2eb08dd 48,50,1052-1059,1065-1070
+  s_5248149eef81be::t_10320e7dd5577c 92,969-970,1158
+tests/rigid/test_api.py
+  s_5248149eef81be::t_b7b21ef25ba492 1420-1423
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e53bca93ffdbd8db741fca7510b5fbe519b4499d",
+  "prompts": {},
+  "sessions": {
+    "s_5248149eef81be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26657-f89b-78c2-970b-59c9cd0742f9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
