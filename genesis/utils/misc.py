@@ -509,7 +509,7 @@ def tensor_to_cpu(x):
 
 
 def tensor_to_array(x: torch.Tensor, dtype: type[np.generic] | None = None) -> np.ndarray:
-    return np.asarray(tensor_to_cpu(x), dtype=dtype)
+    return np.asarray(tensor_to_cpu(x.detach()), dtype=dtype)
 
 
 def data_to_array(data, *, to_torch: bool = False, copy: bool | None = None):
