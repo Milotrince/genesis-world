@@ -1,0 +1,24 @@
+genesis/engine/state_change.py
+  s_5248149eef81be::t_3eea474bee4eb3 712,1771-1772
+  s_5248149eef81be::t_685fe28291e5a4 859,868,874,921,935,1602,2079
+  s_5248149eef81be::t_da2da9f8cf63fa 707-708,1600-1601
+  s_5248149eef81be::t_ea36f81bbea29c 1603
+tests/rigid/test_islands.py
+  s_5248149eef81be::t_da2da9f8cf63fa 635
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1528e7c430f0cd6bc2ee290d8517bb6bf4a1b8d2",
+  "prompts": {},
+  "sessions": {
+    "s_5248149eef81be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26657-f89b-78c2-970b-59c9cd0742f9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
