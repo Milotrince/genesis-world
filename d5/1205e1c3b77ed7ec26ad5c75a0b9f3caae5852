@@ -1,0 +1,47 @@
+genesis/engine/state_change.py
+  s_5248149eef81be::t_9360954ad75208 236,238-244,750,1040-1041,1206,1211
+  s_5248149eef81be::t_09503b4a37b81c 415,420
+  s_5248149eef81be::t_1e7511dead6e74 419,421-429,1038-1039
+  s_5248149eef81be::t_1dc5f3c7d0d8b5 233-235,237,245-249,265-266,294,404-406,413,907
+  s_5248149eef81be::t_24cae29c350cbd 416-418
+  s_5248149eef81be::t_32d162a86b4f2b 32,1204-1205,1207-1208,1210,1212-1223,1839-1840
+genesis/engine/solvers/rigid/collider/collider.py
+  s_5248149eef81be::t_de19c3d9c6555c 26,961-962,973-978,997,1000,1008,1114-1119,1233-1234
+  s_5248149eef81be::t_9360954ad75208 1036,1066-1072,1089
+  s_5248149eef81be::t_52afe580a74ac4 9,27,87,89,887,904,955,958-960,963-965,983,986,1024,1027-1028,1035,1040-1041,1049,1056-1058,1063-1065,1075,1079,1085-1088,1093,1098,1100,1120,1127-1129,1146-1149,1168,1170,1176,1178-1179,1188-1189,1192,1198,1219,1237
+tests/rigid/test_api.py
+  s_5248149eef81be::t_c15a9a4fe20239 1327-1328
+  s_5248149eef81be::t_9360954ad75208 1420-1423,1428,1434,1437-1438
+  s_5248149eef81be::t_09503b4a37b81c 1416-1417,1419,1425-1427,1429-1431,1439,1449-1457
+  s_5248149eef81be::t_42e277a0b2d0ab 1458
+  s_5248149eef81be::t_5500dca0d637c3 1418,1432-1433,1435-1436
+  s_5248149eef81be::t_a1f45af5e2e9e8 1459
+genesis/engine/solvers/rigid/rigid_solver.py
+  s_5248149eef81be::t_9360954ad75208 250-253,423
+genesis/utils/misc.py
+  s_5248149eef81be::t_de19c3d9c6555c 1458-1462
+genesis/engine/entities/rigid_entity/rigid_entity.py
+  s_5248149eef81be::t_24cae29c350cbd 3047-3049
+  s_5248149eef81be::t_52afe580a74ac4 11,3072,3084-3085,3090-3091,3097
+  s_5248149eef81be::t_de19c3d9c6555c 3083,3092
+genesis/engine/solvers/rigid/collider/contact.py
+  s_5248149eef81be::t_eedc0e6d215f6f 426-427,435-436,440,442-443,466,475-476,479-483,487-488,494,501-502,507,511
+genesis/engine/simulator.py
+  s_5248149eef81be::t_9360954ad75208 126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d51205e1c3b77ed7ec26ad5c75a0b9f3caae5852",
+  "prompts": {},
+  "sessions": {
+    "s_5248149eef81be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26657-f89b-78c2-970b-59c9cd0742f9",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
