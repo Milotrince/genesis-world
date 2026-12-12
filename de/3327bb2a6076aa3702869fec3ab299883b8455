@@ -1,0 +1,16 @@
+genesis/utils/geom.py
+  h_6855cd90ab4e09 2876,2879-2900
+genesis/utils/mesh.py
+  h_6855cd90ab4e09 175-306,313,316,318-320,342,357-360,365-367,406-407
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "de3327bb2a6076aa3702869fec3ab299883b8455",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
