@@ -188,8 +188,8 @@ class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMe
 
     # Raytracer instance
     renderer: "Raytracer | None" = None
-    # List of light objects
-    lights: list[Any] | None = None
+    # Deduplicated light configurations added to the scene
+    lights: set[tuple] | None = None
     # List of RaytracerCameraSensor instances
     sensors: list["RaytracerCameraSensor"] | None = None
     # {sensor_idx: np.ndarray with shape (B, H, W, 3)}
@@ -201,6 +201,7 @@ class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMe
         super().destroy()
 
         self.renderer = None
+        self.lights = None
         self.sensors = None
         self.image_cache = None
 
@@ -226,6 +227,7 @@ class BatchRendererCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSens
         super().destroy()
 
         self.renderer = None
+        self.lights = None
         self.sensors = None
         self.image_cache = None
         self.visualizer_wrapper = None
@@ -301,9 +303,9 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[StaticMeshBatch]:
         if not markers:
             # A solid sphere at the center of projection
-            center = trimesh.creation.icosphere(subdivisions=2, radius=0.01)
-            center.visual.vertex_colors = (190, 190, 190, 255)
-            meshes = [center]
+            center_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.01)
+            center_mesh.visual.vertex_colors = (190, 190, 190, 255)
+            meshes = [center_mesh]
             # The view, translucent, apart so that it blends over the scene: the rays of the camera between two depths,
             # through a grid of rings of the image, its outer ring sampling the boundary of the image.
             view = self._get_view()
@@ -663,17 +665,14 @@ class RasterizerCameraSensor(
         lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
-        # If attached to a link, pos is relative to link frame
-        if self.link is not None:
-            # Convert pos from link-relative to world coordinates
-            link_pos = self.link.get_pos(relative=False)
-            link_quat = self.link.get_quat(relative=False)
+        # If attached to a link, pos is an offset from the link origin in the link frame
+        pos_world = (
+            pos
+            if self.link is None
+            else transform_by_quat(pos, self.link.get_quat(relative=False)) + self.link.get_pos(relative=False)
+        )
 
-            # Apply pos directly as offset from link
-            pos_world = transform_by_quat(pos, link_quat) + link_pos
-            pos = pos_world
-
-        transform = pos_lookat_up_to_T(pos, lookat, up)
+        transform = pos_lookat_up_to_T(pos_world, lookat, up)
         self._camera_wrapper.transform = tensor_to_array(transform)
         self._shared_metadata.renderer.update_camera(self._camera_wrapper)
 
@@ -751,7 +750,7 @@ class RaytracerCameraSensor(
 
         if self._shared_metadata.sensors is None:
             self._shared_metadata.sensors = []
-            self._shared_metadata.lights = []
+            self._shared_metadata.lights = set()
             self._shared_metadata.image_cache = {}
             self._shared_metadata.renderer = renderer
 
@@ -768,16 +767,17 @@ class RaytracerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, transform pos to world coordinates
+        pos_world, lookat_world, up_world = pos, lookat, up
         if self.link is not None:
             link_pos = self.link.get_pos(relative=False).squeeze(0)
             link_quat = self.link.get_quat(relative=False).squeeze(0)
 
             # Apply pos directly as offset from link
-            pos = transform_by_trans_quat(pos, link_pos, link_quat)
+            pos_world = transform_by_trans_quat(pos, link_pos, link_quat)
 
             # Transform lookat and up (no rotation offset since rotation is defined by lookat/up)
-            lookat = transform_by_trans_quat(lookat, link_pos, link_quat)
-            up = transform_by_quat(up, link_quat)
+            lookat_world = transform_by_trans_quat(lookat, link_pos, link_quat)
+            up_world = transform_by_quat(up, link_quat)
 
         lens = None
         if self._options.model == "thinlens":
@@ -788,9 +788,9 @@ class RaytracerCameraSensor(
             )
         self._camera_obj = visualizer.add_camera(
             res=self._options.res,
-            pos=pos,
-            lookat=lookat,
-            up=up,
+            pos=pos_world,
+            lookat=lookat_world,
+            up=up_world,
             model="pinhole",
             fov=self._options.fov,
             lens=lens,
@@ -808,9 +808,6 @@ class RaytracerCameraSensor(
             if self._options.offset_T is not None:
                 offset_T = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)
             else:
-                pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
-                lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
-                up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
                 offset_T = pos_lookat_up_to_T(pos, lookat, up)
             self._camera_obj.attach(self.link, offset_T)
 
@@ -827,13 +824,18 @@ class RaytracerCameraSensor(
     def _add_light_as_mesh_light(self, scene, light_config):
         """Add a light as a mesh light to the scene."""
         # Default values for raytracer mesh lights
-        color = light_config.get("color", (1.0, 1.0, 1.0))
+        color = tuple(light_config.get("color", (1.0, 1.0, 1.0)))
         intensity = light_config.get("intensity", 1.0)
         radius = light_config.get("radius", 0.5)
-        pos = light_config.get("pos", (0.0, 0.0, 5.0))
+        pos = tuple(light_config.get("pos", (0.0, 0.0, 5.0)))
         revert_dir = light_config.get("revert_dir", False)
         double_sided = light_config.get("double_sided", False)
         cutoff = light_config.get("cutoff", 180.0)
+
+        light_key = (color, intensity, radius, pos, revert_dir, double_sided, cutoff)
+        if light_key in self._shared_metadata.lights:
+            return
+        self._shared_metadata.lights.add(light_key)
 
         morph = gs.morphs.Sphere(pos=pos, radius=radius)
         scene.add_mesh_light(

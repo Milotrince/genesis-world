@@ -173,11 +173,14 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction coefficient of this geometry.
+        Set the sliding friction coefficient of this geometry.
+
+        Parameters
+        ----------
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
         """
-        if friction < 0:
-            gs.raise_exception("`friction` must be non-negative.")
-        self._solver.set_geom_friction(friction, self._idx)
+        self._solver.set_geoms_friction(friction, self._idx)
 
     @gs.assert_built
     def get_friction(self):
@@ -221,19 +224,25 @@ class RigidGeom(BuildableMixin, RBC):
     def set_friction_torsional(self, friction_torsional):
         """
         Set the torsional friction coefficient of this geometry (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            The torsional friction coefficient to set, non-negative.
         """
-        if friction_torsional < 0:
-            gs.raise_exception("`friction_torsional` must be non-negative.")
-        self._solver.set_geom_friction_torsional(friction_torsional, self._idx)
+        self._solver.set_geoms_friction_torsional(friction_torsional, self._idx)
 
     @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
         Set the rolling friction coefficient of this geometry (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            The rolling friction coefficient to set, non-negative.
         """
-        if friction_rolling < 0:
-            gs.raise_exception("`friction_rolling` must be non-negative.")
-        self._solver.set_geom_friction_rolling(friction_rolling, self._idx)
+        self._solver.set_geoms_friction_rolling(friction_rolling, self._idx)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- real-time state -----------------------------------
@@ -268,12 +277,12 @@ class RigidGeom(BuildableMixin, RBC):
 
         verts_idx = slice(self.verts_state_start, self.verts_state_end)
         if self.is_fixed and not self._entity._batch_fixed_verts:
-            tensor = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx, copy=True)
+            verts_pos = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx, copy=True)
         else:
-            tensor = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True, copy=True)
+            verts_pos = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True, copy=True)
             if self._solver.n_envs == 0:
-                tensor = tensor[0]
-        return tensor
+                verts_pos = verts_pos[0]
+        return verts_pos
 
     @gs.assert_built
     def get_AABB(self):
@@ -597,8 +606,8 @@ class RigidVisGeom(DynamicTextureMixin, RBC):
         self._solver = link.entity.solver
 
         # Lazy-initialize low-res geometry because it is usually unused and may be slow to compute
-        self._init_pos_tc = torch.from_numpy(desc.pos).to(device=gs.device, dtype=gs.tc_float)
-        self._init_quat_tc = torch.from_numpy(desc.quat).to(device=gs.device, dtype=gs.tc_float)
+        self._init_pos_t = torch.from_numpy(desc.pos).to(device=gs.device, dtype=gs.tc_float)
+        self._init_quat_t = torch.from_numpy(desc.quat).to(device=gs.device, dtype=gs.tc_float)
         self._aabb_verts: torch.Tensor | None = None
 
         self._uid = gs.UID()
@@ -672,13 +681,13 @@ class RigidVisGeom(DynamicTextureMixin, RBC):
             self._aabb_verts = torch.from_numpy(aabb_mesh.verts).to(dtype=gs.tc_float, device=gs.device)
 
         pos, quat = gu.transform_pos_quat_by_trans_quat(
-            self._init_pos_tc,
-            self._init_quat_tc,
+            self._init_pos_t,
+            self._init_quat_t,
             self.link.get_pos(envs_idx, relative=False),
             self.link.get_quat(envs_idx, relative=False),
         )
-        vverts_pos = pos[..., None, :] + gu.transform_by_quat(self._aabb_verts, quat[..., None, :])
-        return torch.stack((vverts_pos.min(dim=-2).values, vverts_pos.max(dim=-2).values), dim=-2)
+        aabb_verts_pos = pos[..., None, :] + gu.transform_by_quat(self._aabb_verts, quat[..., None, :])
+        return torch.stack((aabb_verts_pos.min(dim=-2).values, aabb_verts_pos.max(dim=-2).values), dim=-2)
 
     @overload
     def set_vverts(self, vverts: "np.typing.ArrayLike", envs_idx: "IndexType | None" = None) -> None: ...
@@ -731,8 +740,8 @@ class RigidVisGeom(DynamicTextureMixin, RBC):
         The vertices of a visual geom showing DynamicVertices are those of the variant each environment shows, the
         others those of its mesh, placed at the pose of the visual geom.
         """
-        tensor = self._solver.render_context.get_vverts((self,), envs_idx)
-        return tensor[0] if self._solver.n_envs == 0 else tensor
+        vverts_pos = self._solver.render_context.get_vverts((self,), envs_idx)
+        return vverts_pos[0] if self._solver.n_envs == 0 else vverts_pos
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

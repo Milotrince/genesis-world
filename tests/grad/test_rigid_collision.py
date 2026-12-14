@@ -7,9 +7,9 @@ import torch
 import genesis as gs
 from genesis.utils import set_random_seed
 from genesis.utils.geom import R_to_quat
-from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
+from genesis.utils.misc import qd_to_numpy, qd_to_torch, qd_zero_grad, tensor_to_array
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize(
@@ -25,6 +25,9 @@ from ..utils.assertions import assert_allclose
         pytest.param("capsule", gs.gpu, marks=pytest.mark.required),
     ],
 )
+# Skip adjoint check on kernel_detection alone: broadphase AABB gating on links.pos, contact-slot swapping on flat
+# multi-contact, and iterative GJK/EPA vs fixed witness differentiation are non-smooth under per-entry FD.
+@pytest.mark.no_adjoint_check("kernel_detection")
 def test_contact_per_step_force_grad(shape, precision, show_viewer):
     def _build_contact_scene(shape, *, requires_grad, show_viewer=False):
         scene = gs.Scene(
@@ -160,6 +163,7 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
     # tangential finite-difference perturbation would otherwise cross (the in-test contact-count guard trips).
     base_force = np.array([0.5, 0.0, -8.0, 0.0, 0.0, 0.0])
 
+    @torch.no_grad()
     def settle(scene, entities):
         # Settling under the same base force as the grad window keeps the contact manifold in its loaded
         # configuration throughout, so the in-window contact-count guards hold.
@@ -196,9 +200,11 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
     scene_ana.backward(sum(_losses(scene_ana, entities_ana)))
     ana = forces.grad
     # A capsule has the same shape whichever way its axis points, so that both capsules lying on the fixed capsules
-    # respond to their forces alike
+    # respond to their forces alike. In fp32, their gradients differ by the rounding of the backward pass, which scales
+    # with their largest component.
     if shape == "ground_box":
-        assert_allclose(ana[:, 2], ana[:, 3], atol=2e-20 if precision == "64" else 5e-13)
+        grad_scale = tensor_to_array(ana[:, 2:].abs().max())
+        assert_allclose(ana[:, 2], ana[:, 3], atol=2e-20 if precision == "64" else 1e-4 * grad_scale)
 
     # The FD reference must also run in diff mode: differentiable scenes route contacts through diff_gjk, whose
     # contact set and forces differ slightly from the production narrowphase, so a production-mode reference would
@@ -410,6 +416,22 @@ def test_contact_detection_jacobian():
             radius=0.1,
         ),
     )
+    # A box and a capsule pressed flat into the plane so every multi-contact point keeps positive depth
+    box3 = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.3, 0.3, 0.3),
+            pos=(0.0, -2.0, -4.86),
+            euler=(0.2, 0.1, 10.0),
+        ),
+    )
+    capsule7 = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(2.0, -2.0, -4.902),
+            euler=(0.0, 89.8, 0.0),
+            height=0.4,
+            radius=0.1,
+        ),
+    )
     # A larger sphere deeply overlapping a capsule's round cap so the contact midpoint projects inside the axis segment
     capsule6 = scene.add_entity(
         gs.morphs.Capsule(
@@ -420,8 +442,8 @@ def test_contact_detection_jacobian():
     )
     sphere4 = scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.02, 2.01, 0.35),
             radius=0.3,
+            pos=(0.02, 2.01, 0.35),
         ),
     )
     scene.build()
@@ -443,6 +465,8 @@ def test_contact_detection_jacobian():
         capsule4,
         plane,
         capsule5,
+        box3,
+        capsule7,
         capsule6,
         sphere4,
     )
@@ -459,35 +483,33 @@ def test_contact_detection_jacobian():
         (capsule1, capsule2, 1),
         (capsule3, capsule4, 2),
         (plane, capsule5, 2),
+        (plane, box3, 4),
+        (plane, capsule7, 2),
         (capsule6, sphere4, 1),
     ):
         assert geoms_pair.count(frozenset((entity_a.geoms[0].idx, entity_b.geoms[0].idx))) >= n_contacts_min
-    normal = contacts["normal"].requires_grad_()
-    position = contacts["position"].requires_grad_()
-    penetration = contacts["penetration"].requires_grad_()
-    loss = ((normal * position).sum(dim=-1) * penetration).sum()
-    dL_dnormal = torch.autograd.grad(loss, normal, retain_graph=True)[0]
-    dL_dposition = torch.autograd.grad(loss, position, retain_graph=True)[0]
-    dL_dpenetration = torch.autograd.grad(loss, penetration)[0]
 
-    collider.backward(dL_dposition, dL_dnormal, dL_dpenetration)
-    dL_dpos = qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)
-    dL_dquat = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat.grad)
-    # Setting a quaternion normalizes it, so that the finite differences only see the gradient along the unit sphere.
-    # The capsule detections rotate with a formula that assumes a unit quaternion, whose gradient has a radial part.
-    geoms_quat = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat)
-    dL_dquat = dL_dquat - (dL_dquat * geoms_quat).sum(dim=-1, keepdim=True) * geoms_quat
+    # Verify the moved-to-patch-edge contact on capsule5 has zero depth alongside a penetrating one, while box3 and
+    # capsule7 keep strictly positive depth on every contact
+    for entity_b, has_zero_depth in ((capsule5, True), (box3, False), (capsule7, False)):
+        pair_key = frozenset((plane.geoms[0].idx, entity_b.geoms[0].idx))
+        pair_penetrations = contacts["penetration"][0, [i_c for i_c, pair in enumerate(geoms_pair) if pair == pair_key]]
+        if has_zero_depth:
+            assert_equal(pair_penetrations.min(), 0.0)
+            assert pair_penetrations.max() > 0.0
+        else:
+            assert pair_penetrations.min() > 0.0
 
     # fp64 is required: in fp32 the finite differences of the contacts stay off by more than 1e-2 at every step size,
     # rounding dominating the small steps and contact changes the large ones
-    fd_eps = 1e-5
     trials = 100
 
-    def directional_error(dL_dx, x_type):
-        error_rel = 0.0
+    def directional_error(x_grad, x_type, is_position_loss, fd_eps):
+        error_abs = 0.0
+        scale = 0.0
         for _ in range(trials):
-            rand_dx = torch.nn.functional.normalize(torch.randn_like(dL_dx), dim=-1)
-            dL = (rand_dx * dL_dx).sum()
+            rand_dx = torch.nn.functional.normalize(torch.randn_like(x_grad), dim=-1)
+            dL = (rand_dx * x_grad).sum()
             losses = []
             for sign in (1, -1):
                 for i_e, entity in enumerate(entities):
@@ -496,13 +518,53 @@ def test_contact_detection_jacobian():
                     entity.set_quat(entities_init_quat[i_e] + offset if x_type == "quat" else entities_init_quat[i_e])
                 scene.rigid_solver.detect_collision()
                 c = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
-                losses.append(((c["normal"] * c["position"]).sum(dim=-1) * c["penetration"]).sum())
+                losses.append(
+                    0.5 * c["position"].square().sum() + (c["normal"] * c["position"]).sum()
+                    if is_position_loss
+                    else ((c["normal"] * c["position"]).sum(dim=-1) * c["penetration"]).sum()
+                )
             dL_fd = (losses[0] - losses[1]) / (2 * fd_eps)
-            error_rel += (dL - dL_fd).abs() / max(dL.abs(), dL_fd.abs(), gs.EPS)
-        return error_rel / trials
+            error_abs += (dL - dL_fd).abs()
+            scale += max(dL.abs(), dL_fd.abs(), gs.EPS)
+        return error_abs / scale
 
-    assert_allclose(directional_error(dL_dpos, "pos"), 0.0, atol=2e-7)
-    assert_allclose(directional_error(dL_dquat, "quat"), 0.0, atol=5e-10)
+    # A contact slid to zero depth weighs nothing in the penetration-weighted loss and rotates fast along the edge of
+    # the patch as the poses turn, so a second unweighted loss checks its position and normal with a smaller rotation step
+    for is_position_loss, pos_fd_eps, quat_fd_eps, pos_atol, quat_atol in (
+        (False, 1e-5, 1e-5, 5e-9, 5e-10),
+        (True, 1e-5, 5e-7, 5e-10, 5e-7),
+    ):
+        for entity, init_pos, init_quat in zip(entities, entities_init_pos, entities_init_quat):
+            entity.set_pos(init_pos)
+            entity.set_quat(init_quat)
+        scene.rigid_solver.detect_collision()
+        contacts = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
+        normal = contacts["normal"].requires_grad_()
+        position = contacts["position"].requires_grad_()
+        penetration = contacts["penetration"].requires_grad_()
+        loss = (
+            0.5 * position.square().sum() + (normal * position).sum()
+            if is_position_loss
+            else ((normal * position).sum(dim=-1) * penetration).sum()
+        )
+        normal_grad, position_grad, penetration_grad = torch.autograd.grad(
+            loss, (normal, position, penetration), materialize_grads=True
+        )
+
+        qd_zero_grad((scene.rigid_solver.dyn_state.geoms.pos, scene.rigid_solver.dyn_state.geoms.quat))
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        collider.backward(position_grad, normal_grad, penetration_grad)
+        geoms_pos_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)
+        geoms_quat_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat.grad)
+        # Setting a quaternion normalizes it, so that the finite differences only see the gradient along the unit
+        # sphere. The capsule detections rotate with a formula that assumes a unit quaternion, whose gradient has a
+        # radial part.
+        geoms_quat = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat)
+        geoms_quat_grad = geoms_quat_grad - (geoms_quat_grad * geoms_quat).sum(dim=-1, keepdim=True) * geoms_quat
+
+        assert_allclose(directional_error(geoms_pos_grad, "pos", is_position_loss, pos_fd_eps), 0.0, atol=pos_atol)
+        assert_allclose(directional_error(geoms_quat_grad, "quat", is_position_loss, quat_fd_eps), 0.0, atol=quat_atol)
 
     # Coincident sphere centers and coincident parallel capsule segments: the forward falls back to an arbitrary
     # contact direction, and the backward must stay finite without dividing by zero distance.
@@ -520,10 +582,8 @@ def test_contact_detection_jacobian():
     position = contacts["position"].requires_grad_()
     penetration = contacts["penetration"].requires_grad_()
     loss = ((normal * position).sum(dim=-1) * penetration).sum()
-    dL_dnormal = torch.autograd.grad(loss, normal, retain_graph=True)[0]
-    dL_dposition = torch.autograd.grad(loss, position, retain_graph=True)[0]
-    dL_dpenetration = torch.autograd.grad(loss, penetration)[0]
-    collider.backward(dL_dposition, dL_dnormal, dL_dpenetration)
+    normal_grad, position_grad, penetration_grad = torch.autograd.grad(loss, (normal, position, penetration))
+    collider.backward(position_grad, normal_grad, penetration_grad)
     assert torch.isfinite(qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)).all()
 
 
@@ -532,8 +592,9 @@ def test_contact_detection_jacobian():
 @pytest.mark.debug(False)
 def test_constraint_solver_backward(monkeypatch):
     # Engine modules resolve gs dtypes at import time, which requires gs.init: import after initialization
+    from genesis.engine.solvers.rigid.abd.island import kernel_build_islands
     from genesis.engine.solvers.rigid.abd.misc import FORWARD_STATUS
-    from genesis.engine.solvers.rigid.constraint.solver import func_solve_body, func_solve_init
+    from genesis.engine.solvers.rigid.constraint.solver import kernel_solve_init, solve_body
     from genesis.engine.solvers.rigid.rigid_solver import kernel_step_1
 
     # fp64 is required: the parameter-side inputs (aref, efc_D, jac, mass) move the loss by far less than its own
@@ -591,16 +652,18 @@ def test_constraint_solver_backward(monkeypatch):
     franka.set_qpos([-1.0124, 1.5559, 1.3662, -1.6878, -1.5799, 1.7757, 1.4602, 0.04, 0.04])
 
     def constraint_solver_resolve():
-        func_solve_init(
+        kernel_solve_init(
             rigid_solver.dyn_state,
+            rigid_solver.island_state,
             constraint_solver.constraint_state,
             rigid_solver.rigid_info,
             rigid_solver.rigid_config,
             keep_qacc=False,
             write_L=True,
         )
-        func_solve_body(
+        solve_body(
             rigid_solver.dyn_state,
+            rigid_solver.island_state,
             constraint_solver.constraint_state,
             rigid_solver.dyn_info,
             rigid_solver.rigid_info,
@@ -612,7 +675,7 @@ def test_constraint_solver_backward(monkeypatch):
 
     kernel_step_1(
         rigid_solver.dyn_state,
-        constraint_solver.constraint_state,
+        rigid_solver.island_state,
         rigid_solver.dyn_info,
         rigid_solver.rigid_info,
         rigid_solver.rigid_config,
@@ -620,6 +683,14 @@ def test_constraint_solver_backward(monkeypatch):
     )
     constraint_solver.add_equality_constraints()
     rigid_solver.collider.detection()
+    kernel_build_islands(
+        rigid_solver.dyn_state,
+        rigid_solver.island_state,
+        rigid_solver.collider.collider_state,
+        rigid_solver.dyn_info,
+        rigid_solver.rigid_info,
+        rigid_solver.rigid_config,
+    )
     constraint_solver.add_inequality_constraints()
     constraint_solver.resolve()
 
@@ -649,15 +720,15 @@ def test_constraint_solver_backward(monkeypatch):
 
     output_qacc = qd_to_torch(constraint_solver.qacc, copy=True).requires_grad_(True)
     loss = ((output_qacc - target_qacc) ** 2).mean()
-    dL_dqacc = tensor_to_array(torch.autograd.grad(loss, output_qacc)[0])
-    constraint_solver.constraint_state.dL_dqacc.from_numpy(dL_dqacc)
+    qacc_grad = tensor_to_array(torch.autograd.grad(loss, output_qacc)[0])
+    constraint_solver.constraint_state.qacc_grad.from_numpy(qacc_grad)
     constraint_solver.backward()
 
-    dL_dM = qd_to_numpy(constraint_solver.constraint_state.dL_dM)
-    dL_djac = qd_to_numpy(constraint_solver.constraint_state.dL_djac)
-    dL_daref = qd_to_numpy(constraint_solver.constraint_state.dL_daref)
-    dL_defc_D = qd_to_numpy(constraint_solver.constraint_state.dL_defc_D)
-    dL_dforce = qd_to_numpy(constraint_solver.constraint_state.dL_dforce)
+    M_grad = qd_to_numpy(constraint_solver.constraint_state.M_grad)
+    jac_grad = qd_to_numpy(constraint_solver.constraint_state.jac_grad)
+    aref_grad = qd_to_numpy(constraint_solver.constraint_state.aref_grad)
+    efc_D_grad = qd_to_numpy(constraint_solver.constraint_state.efc_D_grad)
+    force_grad = qd_to_numpy(constraint_solver.constraint_state.force_grad)
 
     # The solver relies on the structural zeros of the Jacobian (outside row supports) and mass matrix (outside blocks):
     # some paths read rows whole rather than through the support lists. The adjoint differentiates the structurally
@@ -674,16 +745,16 @@ def test_constraint_solver_backward(monkeypatch):
 
     fd_eps = 1e-3
     trials = 200
-    for dL_dx, x_type in (
-        (dL_dforce, "force"),
-        (dL_daref, "aref"),
-        (dL_defc_D, "efc_D"),
-        (dL_djac, "jac"),
-        (dL_dM, "mass"),
+    for x_grad, x_type in (
+        (force_grad, "force"),
+        (aref_grad, "aref"),
+        (efc_D_grad, "efc_D"),
+        (jac_grad, "jac"),
+        (M_grad, "mass"),
     ):
         error = 0.0
         for _ in range(trials):
-            rand_dx = np.random.randn(*dL_dx.shape)
+            rand_dx = np.random.randn(*x_grad.shape)
             if x_type == "jac":
                 rand_dx = rand_dx * jac_mask
             elif x_type == "mass":
@@ -693,7 +764,7 @@ def test_constraint_solver_backward(monkeypatch):
             )
             if x_type == "mass":
                 rand_dx = (rand_dx + np.moveaxis(rand_dx, 0, 1)) * 0.5
-            dL = (rand_dx * dL_dx).sum()
+            dL = (rand_dx * x_grad).sum()
 
             inputs = dict(
                 input_mass=init_input_mass,

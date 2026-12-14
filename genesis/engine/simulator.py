@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 import genesis as gs
-from genesis.engine.solvers.base_solver import BackwardErrorCode
+from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
 from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
 from genesis.repr_base import RBC
@@ -22,6 +22,7 @@ from genesis.utils.misc import (
     qd_destroy_data,
     qd_to_numpy,
     qd_to_torch,
+    qd_zero_grad,
     sanitize_index,
 )
 from genesis.utils.tools import StepTimer
@@ -42,7 +43,6 @@ from .solvers.base_solver import (
     Solver,
     TimeBasedMixin,
     kernel_set_time,
-    merge_errno,
 )
 from .state_change import StateChange, Subscriber, untracked_launches
 from .states.solvers import SimState, SimulatorCheckpoint, SolverCheckpoint
@@ -100,14 +100,13 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         def begin_backward_pass():
             # The pass rewinds the state of the simulation, so stepping forward stays forbidden until the next reset,
             # even after a pass that raises. The errors the rollout flagged raise before any step is reversed, rather
-            # than with the context of the step being reversed when a deferred check reads them. The adjoints start
-            # from zero.
+            # than with the context of the step being reversed when a deferred check reads them. Zero every adjoint
+            # before the pass: reversing entries consumes overwritten intermediates, while the initial state of the
+            # rollout retains adjoints accumulated by any previous pass.
             self._is_forward_ready = False
             for component in self._active_systems:
-                component.update_errno()
                 component.check_errno()
-            for solver in self._active_solvers:
-                solver.reset_grad()
+            qd_zero_grad(self._differentiable_arrays)
             # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
             if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
                 torch.mps.synchronize()
@@ -285,7 +284,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # IPCCoupler needs full substep flow for pre/post coupling phases
         self._rigid_only = self.rigid_solver.is_active and not isinstance(self._coupler, (SAPCoupler, IPCCoupler))
         # The SAP coupler solves every FEM vertex from its momentum residual, which the quadratic energy of the models
-        # of the implicit solver makes exact (see func_init_fem_reference_gradient in sap_coupler.py).
+        # of the implicit solver makes exact (see grad_ref in kernel_init_sap_solve of sap_coupler.py).
         self.fem_solver._is_free_solve_skipped = isinstance(self._coupler, SAPCoupler)
         for solver in self._solvers:
             solver.build(n_envs)
@@ -345,15 +344,24 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     Subscriber(frozenset((StateChange.MODEL,)), callback=self._rollout_graph.invalidate)
                 )
 
-        # On CPU, the flags of the solvers are merged straight from their numpy views (see 'merge_errno'), and whether
-        # any env is flagged spares the calls of 'check_errno' at every step but those that raise
+        # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
+        # by identity in case an array is bound into multiple structs (see 'destroy').
+        self._differentiable_arrays = list(
+            {
+                id(item.array): item.array
+                for solver in self._active_solvers
+                if solver.requires_grad
+                for item in solver.data
+                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
+            }.values()
+        )
+
+        # Active systems that actually report errors, and on CPU their zero-copy numpy views so 'step' skips
+        # 'check_errno' while every env is clean.
+        self._errno_systems = tuple(component for component in self._active_systems if component._error_reports)
         self._errno_views = None
-        self._has_errno_flags = False
         if gs.backend == gs.cpu and gs.use_zerocopy.is_supported:
-            self._errno_views = [
-                (component._errno_latched.numpy(), qd_to_numpy(component._errno, copy=False))
-                for component in self._active_systems
-            ]
+            self._errno_views = tuple(qd_to_numpy(component._errno, copy=False) for component in self._errno_systems)
 
         self._step_timer.add_phases("physics", "sensors")
 
@@ -407,8 +415,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._coupler.reset(envs_idx=envs_idx)
 
         # The adjoints of the state start from zero, and a new rollout of the autograd graph begins
-        for solver in self._active_solvers:
-            solver.reset_grad()
+        qd_zero_grad(self._differentiable_arrays)
         # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -510,19 +517,21 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
         See 'ErrnoMixin.check_errno'.
         """
-        for component in self._active_systems:
+        for component in self._errno_systems:
             component.check_errno(blocking)
 
     def get_error_envs_mask(self) -> torch.Tensor:
         """Return whether each env flagged an error in any solver or the coupler since its last reset."""
-        envs_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
-        for component in self._active_systems:
+        if not self._errno_systems:
+            return torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+        envs_mask = self._errno_systems[0].get_error_envs_mask()
+        for component in self._errno_systems[1:]:
             envs_mask |= component.get_error_envs_mask()
         return envs_mask
 
     def clear_errno(self, envs_idx=None):
         """Clear the errors every solver and the coupler flagged for the given envs, all of them if None."""
-        for component in self._active_systems:
+        for component in self._errno_systems:
             component.clear_errno(envs_idx)
 
     # ------------------------------------------------------------------------------------
@@ -535,9 +544,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # allows it (see 'Solver.check_errno').
         if self._errno_views is None:
             self.check_errno(blocking=False)
-        elif self._has_errno_flags:
+        elif any(view.any() for view in self._errno_views):
             self.check_errno()
-            self._has_errno_flags = False
 
         with self._step_timer.phase("physics"):
             if self._rigid_only and not self._requires_grad:  # "Only Advance!" --Thomas Wade :P
@@ -547,7 +555,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 with untracked_launches():
                     for _ in range(self._substeps):
                         # See 'substep'
-                        self.rigid_solver.changelog.clean()
+                        self.rigid_solver.changelog.refresh_states()
                         self.rigid_solver.substep()
                         self._cur_substep_global += 1
                 self.rigid_solver.changelog.mark_stale(StateChange.INPUT)
@@ -557,16 +565,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 # A step the graph does not record overwrites the state the last recorded operation returned
                 self._rollout_graph.mark_state_changed()
                 self._step()
-
-        # The flags of the step are merged once, as it is over, which leaves the checks and the mask of the flagged envs
-        # mere reads of them (see 'Solver.update_errno')
-        if self._errno_views is not None:
-            for errno_out, errno_in in self._errno_views:
-                if merge_errno(errno_out, errno_in):
-                    self._has_errno_flags = True
-        else:
-            for component in self._active_systems:
-                component.update_errno()
 
         # The sensors read the state for themselves, outside of the autograd graph of a differentiable rollout
         with self._step_timer.phase("sensors"), torch.no_grad():
@@ -628,9 +626,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._steps.copy_(steps_start)
 
     def substep(self):
-        # The launches of the substep go untracked, which run no cleaner first (see 'ChangeLog.clean')
+        # The launches of the substep go untracked, which run no refresh first (see 'ChangeLog.refresh_states')
         for solver in self._active_solvers:
-            solver.changelog.clean()
+            solver.changelog.refresh_states()
         # The kernels read the time of each environment from the simulator state, which keeps their launch context
         # cacheable
         i_substep = self._cur_substep_global % self._substeps
@@ -907,8 +905,7 @@ class StepOperation(Operation):
             ]
             if grads:
                 envs_finite = torch.stack([grad.isfinite().all(dim=tuple(range(1, grad.ndim))) for grad in grads])
-                solver.flag_errno(BackwardErrorCode.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
-            solver.update_errno()
+                solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
             solver.check_errno(
                 blocking=False, context=f"Backward pass of step {self._substep_start // self._sim._substeps}"
             )
