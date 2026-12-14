@@ -1103,7 +1103,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         # A full record made after some particle was attached brings its springs back (see '_has_mpm_link_attachments').
         # A boundary record holds the state alone, which leaves the springs as they are.
-        if not boundary_only and not self._has_mpm_link_attachments and self.mpm_solver.is_active:
+        is_rigid_mpm_attachable = self.rigid_solver.is_active and self.mpm_solver.is_active
+        if not boundary_only and not self._has_mpm_link_attachments and is_rigid_mpm_attachable:
             if (qd_to_torch(self.mpm_link_attachments.link_idx) >= 0).any():
                 self._has_mpm_link_attachments = True
         return items
@@ -1869,7 +1870,7 @@ def kernel_detach_mpm_from_rigid_link(
 
 
 @qd.func
-def func_mpm_link_attachment_vel_delta(
+def func_mpm_link_attachment_dvel(
     i_p: int,
     i_b: int,
     i_l: int,
@@ -1891,14 +1892,14 @@ def func_mpm_link_attachment_vel_delta(
     # solver has already advected the particle, so both offset and relative velocity are taken at the end of the
     # substep: m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
     stiffness = mpm_link_attachments.stiffness[i_p, i_b]
-    mass = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
-    damping = 2.0 * qd.math.sqrt(stiffness * mass)
+    mass_real = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
+    damping = 2.0 * qd.math.sqrt(stiffness * mass_real)
     dt = mpm_info.substep_dt[None]
     dt_damping_stiffness = dt * damping + dt**2 * stiffness
     vel_error = mpm_state.particles.vel[i_p, i_b] - target_vel
     pos_error = mpm_state.particles.pos[i_p, i_b] - target_pos
-    vel_delta = -(dt_damping_stiffness * vel_error + dt * stiffness * pos_error) / (mass + dt_damping_stiffness)
-    return vel_delta, mass
+    dvel = -(dt_damping_stiffness * vel_error + dt * stiffness * pos_error) / (mass_real + dt_damping_stiffness)
+    return dvel, mass_real
 
 
 @reversed_with(is_backward=True)
@@ -1930,14 +1931,14 @@ def kernel_apply_mpm_link_attachment_reactions(
             and mpm_state.particles.is_active[i_p, i_b]
             and errno[i_b] == 0
         ):
-            vel_delta, mass = func_mpm_link_attachment_vel_delta(
+            dvel, mass_real = func_mpm_link_attachment_dvel(
                 i_p, i_b, i_l, mpm_state, links_state, mpm_link_attachments, mpm_info
             )
             func_add_external_wrench(
                 i_l,
                 i_b,
                 mpm_state.particles.pos[i_p, i_b],
-                force=-mass * vel_delta / mpm_info.substep_dt[None],
+                force=-mass_real * dvel / mpm_info.substep_dt[None],
                 torque=qd.Vector.zero(gs.qd_float, 3),
                 links_state=links_state,
                 is_exact=mpm_config.is_deterministic and not is_backward,
@@ -1954,13 +1955,14 @@ def kernel_apply_mpm_link_attachments(
 ):
     """Pull the MPM particles attached to links toward their target with a critically damped spring."""
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_link_attachments.link_idx))):
+        # A particle that its entity holds inactive in the environment stays as it was, as it does in the MPM solver
         i_l = mpm_link_attachments.link_idx[i_p, i_b]
-        if i_l >= 0 and errno[i_b] == 0:
-            vel_delta, _ = func_mpm_link_attachment_vel_delta(
+        if i_l >= 0 and mpm_state.particles.is_active[i_p, i_b] and errno[i_b] == 0:
+            dvel, _ = func_mpm_link_attachment_dvel(
                 i_p, i_b, i_l, mpm_state, links_state, mpm_link_attachments, mpm_info
             )
             # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
-            qd.atomic_add(mpm_state.particles.vel[i_p, i_b], vel_delta)
+            qd.atomic_add(mpm_state.particles.vel[i_p, i_b], dvel)
 
 
 @qd.kernel(fastcache=True)
