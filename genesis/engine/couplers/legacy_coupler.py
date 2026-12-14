@@ -1267,15 +1267,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 is_backward=False,
                 errno=self.mpm_solver.data_manager.errno,
             )
-            kernel_apply_mpm_link_attachment_reactions(
-                self.mpm_solver.mpm_state,
-                self.rigid_solver.dyn_state.links,
-                self.legacy_coupler_state,
-                self.mpm_solver.mpm_info,
-                self.mpm_solver.mpm_config,
-                is_backward=False,
-                errno=self.mpm_solver.data_manager.errno,
-            )
             kernel_apply_mpm_link_attachments(
                 self.mpm_solver.mpm_state,
                 self.rigid_solver.dyn_state.links,
@@ -1940,26 +1931,6 @@ def func_mpm_link_attachment_spring(
     return target_pos - link_com, mass_real, vel_gain, pos_gain, mpm_state.particles.vel[i_p, i_b], pos_error
 
 
-@qd.func
-def func_mpm_link_attachment_dvel(
-    i_p: int,
-    i_b: int,
-    i_l: int,
-    mpm_state: MPMState,
-    links_state: LinksState,
-    legacy_coupler_state: LegacyCouplerState,
-    mpm_info: MPMInfo,
-):
-    """Return the velocity change the spring of an attached MPM particle gives it over the substep, and its mass."""
-    offset, mass_real, vel_gain, pos_gain, vel, pos_error = func_mpm_link_attachment_spring(
-        i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
-    )
-    target_vel = legacy_coupler_state.links_mpm_attach_vel[i_l, i_b] + legacy_coupler_state.links_mpm_attach_ang[
-        i_l, i_b
-    ].cross(offset)
-    return -(vel_gain * (vel - target_vel) + pos_gain * pos_error), mass_real
-
-
 @reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_solve_mpm_link_attachments(
@@ -1973,28 +1944,29 @@ def kernel_solve_mpm_link_attachments(
     is_backward: qd.template(),
     errno: qd.Tensor,
 ):
-    """Solve for the velocity of each link at the end of the substep, together with the springs attached to it.
+    """Solve each link at the end of the substep together with its springs, and apply their reaction to it.
 
     The link takes the reaction of the springs a substep late (see func_add_external_wrench), which diverges for a link
     lighter than the particles it drags if each spring pulled toward the target as the link moves before the reaction.
     Each link is thus solved as a free body with its particles, by backward Euler on both: its translational and
     rotational inverse weights stand for its inverse inertia, and the coupling through the other links is neglected.
-    The sums over the particles are exact with `is_deterministic`, except in the variant autodiff reverses
-    (`is_backward`).
+    The sums over the particles and the wrench are exact with `is_deterministic`, except in the variant autodiff
+    reverses (`is_backward`).
     """
     IS_EXACT = qd.static(mpm_config.is_deterministic and not is_backward)
     # The mass of the springs, its first moment, the six entries of its second moment and their linear and angular
     # momentum
     N_SUMS = qd.static(16)
-    for i_l, i_b in qd.ndrange(
-        *legacy_coupler_state.links_mpm_attach_mass.shape,
-        axes=qd.static(eoa(legacy_coupler_state.links_mpm_attach_mass)),
-    ):
-        legacy_coupler_state.links_mpm_attach_mass[i_l, i_b] = 0.0
-        legacy_coupler_state.links_mpm_attach_moment[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        legacy_coupler_state.links_mpm_attach_inertia[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
-        legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        legacy_coupler_state.links_mpm_attach_ang_momentum[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+    if qd.static(not IS_EXACT):
+        for i_l, i_b in qd.ndrange(
+            *legacy_coupler_state.links_mpm_attach_mass.shape,
+            axes=qd.static(eoa(legacy_coupler_state.links_mpm_attach_mass)),
+        ):
+            legacy_coupler_state.links_mpm_attach_mass[i_l, i_b] = 0.0
+            legacy_coupler_state.links_mpm_attach_moment[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            legacy_coupler_state.links_mpm_attach_inertia[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
+            legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            legacy_coupler_state.links_mpm_attach_ang_momentum[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
     # The impulse of a spring is -gamma (v - v_t) - eta (x - x_t), with gamma = m vel_gain and eta = m pos_gain, and
     # v_t = v_l + w_l x r for the target at r from the center of mass of the link. Its sum over the particles of a link
@@ -2038,11 +2010,14 @@ def kernel_solve_mpm_link_attachments(
                 qd.atomic_add(legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b], momentum)
                 qd.atomic_add(legacy_coupler_state.links_mpm_attach_ang_momentum[i_l, i_b], ang_momentum)
 
-    if qd.static(IS_EXACT):
-        for i_l, i_b in qd.ndrange(
-            *legacy_coupler_state.links_mpm_attach_mass.shape,
-            axes=qd.static(eoa(legacy_coupler_state.links_mpm_attach_mass)),
-        ):
+    # (I + W K) (v_l', w_l') = (v_l, w_l) + W g, with W = diag(w_t I, w_r I) the inverse weights of the link. The
+    # translational rows give v_l' in terms of w_l', which leaves a 3x3 system for w_l'. The link takes the impulse
+    # g - K (v_l', w_l') the springs give it, as one wrench at its center of mass.
+    for i_l, i_b in qd.ndrange(
+        *legacy_coupler_state.links_mpm_attach_mass.shape,
+        axes=qd.static(eoa(legacy_coupler_state.links_mpm_attach_mass)),
+    ):
+        if qd.static(IS_EXACT):
             for i in range(N_SUMS):
                 total = func_exact_sum_take(N_SUMS * i_l + i, i_b, legacy_coupler_state.links_mpm_attach_sums)
                 if i == 0:
@@ -2058,20 +2033,13 @@ def kernel_solve_mpm_link_attachments(
                     legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b][i - 10] = total
                 else:
                     legacy_coupler_state.links_mpm_attach_ang_momentum[i_l, i_b][i - 13] = total
-
-    # (I + W K) (v_l', w_l') = (v_l, w_l) + W g, with W = diag(w_t I, w_r I) the inverse weights of the link. The
-    # translational rows give v_l' in terms of w_l', which leaves a 3x3 system for w_l'.
-    for i_l, i_b in qd.ndrange(
-        *legacy_coupler_state.links_mpm_attach_mass.shape,
-        axes=qd.static(eoa(legacy_coupler_state.links_mpm_attach_mass)),
-    ):
         I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
         invweight = links_info.invweight[I_l]
         if links_info.is_fixed[I_l]:
             invweight = qd.Vector.zero(gs.qd_float, 2)
         moment = legacy_coupler_state.links_mpm_attach_moment[i_l, i_b]
-        vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(links_state.inertial_pos[i_l, i_b])
-        vel_rhs = vel + invweight[0] * legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b]
+        vel_prev = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(links_state.inertial_pos[i_l, i_b])
+        vel_rhs = vel_prev + invweight[0] * legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b]
         trans_diag = 1.0 + invweight[0] * legacy_coupler_state.links_mpm_attach_mass[i_l, i_b]
         moment_sq = moment.outer_product(moment) - moment.dot(moment) * qd.Matrix.identity(gs.qd_float, 3)
         ang_mat = (
@@ -2085,48 +2053,28 @@ def kernel_solve_mpm_link_attachments(
             - (invweight[1] / trans_diag) * moment.cross(vel_rhs)
         )
         ang = ang_mat.inverse() @ ang_rhs
+        vel = (vel_rhs + invweight[0] * moment.cross(ang)) / trans_diag
         legacy_coupler_state.links_mpm_attach_ang[i_l, i_b] = ang
-        legacy_coupler_state.links_mpm_attach_vel[i_l, i_b] = (vel_rhs + invweight[0] * moment.cross(ang)) / trans_diag
-
-
-@reversed_with(is_backward=True)
-@qd.kernel(fastcache=True)
-def kernel_apply_mpm_link_attachment_reactions(
-    mpm_state: MPMState,
-    links_state: LinksState,
-    legacy_coupler_state: LegacyCouplerState,
-    mpm_info: MPMInfo,
-    mpm_config: qd.template(),
-    is_backward: qd.template(),
-    errno: qd.Tensor,
-):
-    """
-    Apply to the links the reaction of the springs pulling the MPM particles attached to them, before the springs pull.
-
-    The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
-    reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the value of
-    the force. A link gets the forces exactly with `is_deterministic` (see func_add_external_wrench), except in the
-    variant autodiff reverses (`is_backward`).
-    """
-    for i_p, i_b in qd.ndrange(
-        *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
-    ):
-        # A particle that its entity holds inactive in the environment weighs on no link, and an environment whose MPM
-        # state is flagged stays as it was (see kernel_copy_next_to_curr)
-        i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
-        if i_l >= 0 and mpm_state.particles.is_active[i_p, i_b] and errno[i_b] == 0:
-            dvel, mass_real = func_mpm_link_attachment_dvel(
-                i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
-            )
-            func_add_external_wrench(
-                i_l,
-                i_b,
-                mpm_state.particles.pos[i_p, i_b],
-                force=-mass_real * dvel / mpm_info.substep_dt[None],
-                torque=qd.Vector.zero(gs.qd_float, 3),
-                links_state=links_state,
-                is_exact=mpm_config.is_deterministic and not is_backward,
-            )
+        legacy_coupler_state.links_mpm_attach_vel[i_l, i_b] = vel
+        impulse = (
+            legacy_coupler_state.links_mpm_attach_momentum[i_l, i_b]
+            - legacy_coupler_state.links_mpm_attach_mass[i_l, i_b] * vel
+            + moment.cross(ang)
+        )
+        ang_impulse = (
+            legacy_coupler_state.links_mpm_attach_ang_momentum[i_l, i_b]
+            - moment.cross(vel)
+            - legacy_coupler_state.links_mpm_attach_inertia[i_l, i_b] @ ang
+        )
+        func_add_external_wrench(
+            i_l,
+            i_b,
+            links_state.root_COM[i_l, i_b] + links_state.inertial_pos[i_l, i_b],
+            force=impulse / mpm_info.substep_dt[None],
+            torque=ang_impulse / mpm_info.substep_dt[None],
+            links_state=links_state,
+            is_exact=IS_EXACT,
+        )
 
 
 @qd.kernel(fastcache=True)
@@ -2137,16 +2085,20 @@ def kernel_apply_mpm_link_attachments(
     mpm_info: MPMInfo,
     errno: qd.Tensor,
 ):
-    """Pull the MPM particles attached to links toward their target with a critically damped spring."""
+    """Pull the MPM particles attached to links toward their target, which moves at the velocity its link ends at."""
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
     ):
         # A particle that its entity holds inactive in the environment stays as it was, as it does in the MPM solver
         i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
         if i_l >= 0 and mpm_state.particles.is_active[i_p, i_b] and errno[i_b] == 0:
-            dvel, _ = func_mpm_link_attachment_dvel(
+            offset, _, vel_gain, pos_gain, vel, pos_error = func_mpm_link_attachment_spring(
                 i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
             )
+            link_vel = legacy_coupler_state.links_mpm_attach_vel[i_l, i_b]
+            link_ang = legacy_coupler_state.links_mpm_attach_ang[i_l, i_b]
+            target_vel = link_vel + link_ang.cross(offset)
+            dvel = -(vel_gain * (vel - target_vel) + pos_gain * pos_error)
             # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
             qd.atomic_add(mpm_state.particles.vel[i_p, i_b], dvel)
 
