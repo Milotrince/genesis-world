@@ -140,6 +140,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
     # Whether the coupler supports a scene with `requires_grad` (see 'Solver.is_differentiable')
     is_differentiable = False
+    # Whether the coupler holds the springs attaching MPM particles to rigid links (see 'LegacyCoupler')
+    is_mpm_link_attachable = False
 
     def __init__(self, simulator: "Simulator", options: IPCCouplerOptions) -> None:
         """

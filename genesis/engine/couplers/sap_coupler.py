@@ -1290,6 +1290,8 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
+    # Whether the coupler holds the springs attaching MPM particles to rigid links (see 'LegacyCoupler')
+    is_mpm_link_attachable = False
     # Whether the coupler supports a scene with `requires_grad` (see 'Solver.is_differentiable')
     is_differentiable = False
 

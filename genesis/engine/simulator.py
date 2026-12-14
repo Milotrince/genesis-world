@@ -282,8 +282,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 if not isinstance(solver, RigidSolver):
                     self._rigid_only = False
 
-        # The legacy coupler alone holds the springs attaching MPM particles to rigid links
-        if not isinstance(self._coupler, LegacyCoupler):
+        if not self._coupler.is_mpm_link_attachable:
             for entity in self.mpm_solver.entities:
                 if entity.desc.attached_particles_idx.size > 0:
                     gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")

@@ -316,12 +316,12 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
             E=5e4,
         ),
     )
-    pad_spec.select(gs.indices.Particle.all()).set_attached_link(box.links[0]).set_stiffness(10.0)
+    pad_spec.select(gs.indices.Particle.all()).set_attached_link(box.links[0]).set_frequency(5.0)
     scene.add_entity(spec=pad_spec)
     scene.build(n_envs=2)
     # The trailing end of the block follows the box through springs, so the gradient also flows from the box pose to it
     block.set_particle_constraints(
-        block.get_particles_in_bbox((-0.2, -0.05, -0.05), (-0.15, 0.05, 0.05)), box.links[0].idx, stiffness=10.0
+        box.links[0], block.get_particles_in_bbox((-0.2, -0.05, -0.05), (-0.15, 0.05, 0.05)), frequency=5.0
     )
     # The FEM block follows the box too, its near end held at the box and its far end pulled toward it by springs
     fem_verts_x = tensor_to_array(fem_block.init_positions)[:, 0]

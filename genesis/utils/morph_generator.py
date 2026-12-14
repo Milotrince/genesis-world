@@ -21,7 +21,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     small gap, whose distance to the nearest geom of its link lies below 'thickness', and that lie nearer to the geoms of
     its link than to those of the other links, so that the members split the shell where links meet. The members stand
     where the links stand at the neutral configuration of their entities, so add the rigid entities first. Attach the
-    particles of each member to its link with ``gs.indices.Particle.nearest`` and ``gs.options.Particle.attached_link``.
+    particles to the links with ``gs.options.Particle.attached_link``, which attaches each particle to the nearest link.
 
     Parameters
     ----------

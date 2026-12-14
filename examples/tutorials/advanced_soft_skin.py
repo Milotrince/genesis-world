@@ -59,8 +59,7 @@ def main():
         material=skin_material,
         surface=skin_surface,
     )
-    for link in trunk_links:
-        belly_spec.select(gs.indices.Particle.nearest(trunk_links, link)).set_attached_link(link)
+    belly_spec.select(gs.indices.Particle.all()).set_attached_link(trunk_links)
     scene.add_entity(spec=belly_spec)
 
     # Soft shoes, a shell around the feet
@@ -70,8 +69,7 @@ def main():
         material=skin_material,
         surface=skin_surface,
     )
-    for link in feet_links:
-        shoes_spec.select(gs.indices.Particle.nearest(feet_links, link)).set_attached_link(link)
+    shoes_spec.select(gs.indices.Particle.all()).set_attached_link(feet_links)
     scene.add_entity(spec=shoes_spec)
 
     if args.vis:

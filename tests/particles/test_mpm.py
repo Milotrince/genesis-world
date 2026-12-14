@@ -76,12 +76,15 @@ def test_particle_constraints(show_viewer, tol):
             gravity_compensation=1.0,
         ),
     )
+    # A lattice symmetric about the link, so that the weight of the followers turns it in no direction
     mpm_follower = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.05, 0.05, 0.05),
             pos=(0.0, -0.5, 0.7),
         ),
-        material=gs.materials.MPM.Elastic(),
+        material=gs.materials.MPM.Elastic(
+            sampler="regular",
+        ),
     )
     # A block held by its middle slab, the particles on either side mirroring each other about it
     mpm_held_block = scene.add_entity(
@@ -126,8 +129,7 @@ def test_particle_constraints(show_viewer, tol):
     checkpoint_unconstrained = scene.sim.__getstate__()
 
     # Attach and test following
-    link_idx = rigid_box.links[0].idx
-    mpm_cube.set_particle_constraints(mask, link_idx, stiffness=1e5)
+    mpm_cube.set_particle_constraints(rigid_box.links[0], mask, frequency=1500.0)
     initial_rigid_pos = rigid_box.get_pos()
     initial_mpm_x = mpm_cube.get_particles_pos()[:, mask[0], 0].mean()
 
@@ -135,7 +137,7 @@ def test_particle_constraints(show_viewer, tol):
     rigid_box.set_pos(initial_rigid_pos + pos_diff, zero_velocity=False)
 
     # Particles attached to a link translating at the velocity they share move rigidly with it
-    mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
+    mpm_follower.set_particle_constraints(moving_box.links[0])
     moving_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     mpm_follower.set_velocity((1.0, 0.0, 0.0))
     follower_pos_0 = mpm_follower.get_particles_pos()
@@ -147,16 +149,17 @@ def test_particle_constraints(show_viewer, tol):
     for _ in range(30):
         scene.step()
 
-    # The attached particles follow the link, the springs keeping every particle finite whatever their stiffness
+    # The attached particles follow the link, the springs keeping every particle finite whatever their frequency
     assert mpm_cube.get_particles_vel().isfinite().all()
     mpm_diff = mpm_cube.get_particles_pos()[:, mask[0], 0].mean() - initial_mpm_x
     # The springs deflect under the pull of the rest of the block, so the attached particles lag the link by a physical
     # offset that precision does not bound
     assert_allclose(mpm_diff, pos_diff[0], tol=1e-4)
 
-    # The followers keep their offset to the link along its motion, gravity only sagging them vertically
+    # The followers keep their offset to the link along its motion, their weight only sagging them and the link
+    # vertically
     moving_box_disp = moving_box.get_pos() - moving_box_pos_0
-    assert_allclose(moving_box_disp, (30 * scene.dt, 0.0, 0.0), tol=tol)
+    assert_allclose(moving_box_disp[..., :2], (30 * scene.dt, 0.0), tol=tol)
     follower_offset = mpm_follower.get_particles_pos() - follower_pos_0 - moving_box_disp[:, None]
     assert_allclose(follower_offset[..., :2], 0.0, tol=tol)
 

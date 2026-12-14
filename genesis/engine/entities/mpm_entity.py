@@ -1,4 +1,5 @@
 import functools
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Self
 
@@ -12,6 +13,7 @@ from genesis.constants import STRUCTURE
 from genesis.options.patches import resolve_patch_positions
 from genesis.options.surfaces import Surface
 from genesis.utils.misc import broadcast_tensor
+from genesis.utils.warnings import warn_once
 
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
 
@@ -35,13 +37,13 @@ class MPMEntityDescription(ParticleEntityDescription):
     """Describe one MPM entity as its resolution left it: its sampled particles and its posed visual mesh.
 
     The particles that the particle selections of the spec attach to rigid links are listed by 'attached_particles_idx'
-    among those of the entity, with the index of their link among the links of the rigid solver and the stiffness of
-    their spring (see ``gs.options.Particle``).
+    among those of the entity, with the index of their link among the links of the rigid solver and the natural
+    frequency of their spring (see ``gs.options.Particle``).
     """
 
     attached_particles_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
     attached_links_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
-    attached_stiffness: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_float))
+    attached_frequency: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_float))
 
     @classmethod
     def resolve(
@@ -63,47 +65,55 @@ class MPMEntityDescription(ParticleEntityDescription):
 
         # The later of two selections setting a field of one particle applies
         particles_link_idx = np.full(n_particles, -1, dtype=gs.np_int)
-        particles_is_stiffness_set = np.zeros(n_particles, dtype=np.bool_)
-        stiffness_default = gs.options.Particle().stiffness
-        particles_stiffness = np.full(n_particles, stiffness_default, dtype=gs.np_float)
+        particles_is_frequency_set = np.zeros(n_particles, dtype=np.bool_)
+        frequency_default = gs.options.Particle().frequency
+        particles_frequency = np.full(n_particles, frequency_default, dtype=gs.np_float)
         for patch in patches:
             particles_idx = resolve_patch_positions(patch, desc.init_particles)
             if particles_idx.size == 0:
                 gs.raise_exception(f"The selection {patch.selection_repr} holds no particle of the MPM entity.")
             fields_set = patch.options.model_fields_set
             if "attached_link" in fields_set:
-                link_idx = -1
+                particles_link_idx[particles_idx] = -1
                 if patch.options.attached_link is not None:
-                    links_attached = patch.options.attached_link.resolve()
-                    if len(links_attached) != 1:
-                        gs.raise_exception(
-                            f"'attached_link' of {patch.selection_repr} selects {len(links_attached)} links, where it "
-                            "takes a single one."
-                        )
-                    if not isinstance(links_attached[0].entity, gs.engine.entities.RigidEntity):
-                        gs.raise_exception(
-                            f"'attached_link' of {patch.selection_repr} selects link '{links_attached[0].name}' of "
-                            f"entity '{links_attached[0].entity.name}', where it takes a link of a rigid entity."
-                        )
-                    link_idx = links_attached[0].idx
-                particles_link_idx[particles_idx] = link_idx
-                # Detaching particles from their link drops the stiffness of their spring too
-                if link_idx < 0:
-                    particles_stiffness[particles_idx] = stiffness_default
-                    particles_is_stiffness_set[particles_idx] = False
-            if "stiffness" in fields_set:
-                particles_stiffness[particles_idx] = patch.options.stiffness
-                particles_is_stiffness_set[particles_idx] = True
+                    links = patch.options.attached_link.resolve()
+                    if not links:
+                        gs.raise_exception(f"'attached_link' of {patch.selection_repr} selects no link.")
+                    for link in links:
+                        if not isinstance(link.entity, gs.engine.entities.RigidEntity):
+                            gs.raise_exception(
+                                f"'attached_link' of {patch.selection_repr} selects link '{link.name}' of entity "
+                                f"'{link.entity.name}', where it takes links of rigid entities."
+                            )
+                    links_idx = np.array([link.idx for link in links], dtype=gs.np_int)
+                    links_choice = np.zeros(particles_idx.size, dtype=gs.np_int)
+                    if len(links) > 1:
+                        particles_pos = desc.init_particles[particles_idx]
+                        links_dist = links[0].entity.solver.get_links_neutral_signed_distance(links, particles_pos)
+                        if np.isinf(links_dist).all():
+                            gs.raise_exception(
+                                f"'attached_link' of {patch.selection_repr} selects links that hold no collision geom "
+                                "to find the nearest one by."
+                            )
+                        links_choice = links_dist.argmin(axis=0)
+                    particles_link_idx[particles_idx] = links_idx[links_choice]
+                else:
+                    # Detaching particles from their link drops the frequency of their spring too
+                    particles_frequency[particles_idx] = frequency_default
+                    particles_is_frequency_set[particles_idx] = False
+            if "frequency" in fields_set:
+                particles_frequency[particles_idx] = patch.options.frequency
+                particles_is_frequency_set[particles_idx] = True
 
         is_attached = particles_link_idx >= 0
-        if (particles_is_stiffness_set & ~is_attached).any():
+        if (particles_is_frequency_set & ~is_attached).any():
             gs.raise_exception(
-                "'stiffness' of gs.options.Particle sets the spring toward a link, and some of the particles it is set "
+                "'frequency' of gs.options.Particle sets the spring toward a link, and some of the particles it is set "
                 "on are attached to no link."
             )
         desc.attached_particles_idx = np.flatnonzero(is_attached)
         desc.attached_links_idx = particles_link_idx[is_attached]
-        desc.attached_stiffness = particles_stiffness[is_attached]
+        desc.attached_frequency = particles_frequency[is_attached]
         return desc
 
 
@@ -310,25 +320,48 @@ class MPMEntity(ParticleEntity):
         return mask
 
     @gs.assert_built
-    def set_particle_constraints(self, particles_mask, link_idx, stiffness):
+    def set_particle_constraints(self, link, particles_mask=None, stiffness=None, *, frequency=None):
         """
-        Attach some particles to a rigid link with critically damped springs.
+        Attach some particles to a rigid link with critically damped springs, the link taking their reaction.
 
-        Each particle is pulled toward the position it holds now, expressed in the frame of the link.
+        Each particle is pulled toward the position it holds now, expressed in the frame of the link, so the particles
+        weigh on the link and drag it. ``gs.options.Particle.attached_link`` attaches particles as the entity is added.
 
         Parameters
         ----------
-        particles_mask : array_like, shape ([n_envs,] n_particles)
-            Boolean mask indicating which particles to constrain.
-        link_idx : int
-            Global index of the rigid link to attach particles to.
-        stiffness : float
-            Spring stiffness for the constraint.
+        link : RigidLink
+            The link of a rigid entity to attach the particles to.
+        particles_mask : None | array_like, shape ([n_envs,] n_particles), optional
+            Boolean mask selecting the particles to attach. If None, all the particles of the entity. Defaults to None.
+        frequency : float, optional
+            The natural frequency (Hz) of the springs (see ``gs.options.Particle.frequency``). Defaults to 50.
         """
+        if isinstance(link, gs.engine.entities.rigid_entity.RigidLink):
+            if stiffness is not None:
+                gs.raise_exception("'set_particle_constraints' takes the frequency of the springs as 'frequency'.")
+            link_idx = link.idx
+            if frequency is None:
+                frequency = gs.options.Particle().frequency
+        else:
+            warn_once(
+                self,
+                "'set_particle_constraints(particles_mask, link_idx, stiffness)' is deprecated. Please pass the link "
+                "and the natural frequency of the springs instead, as 'set_particle_constraints(link, particles_mask, "
+                "frequency=...)', the springs pulling the link back too.",
+            )
+            particles_mask, link_idx = link, particles_mask
+            # The particles of an entity share one mass, which converts the stiffness exactly
+            mass_real = self.material.rho * self._solver.particle_volume_real
+            frequency = math.sqrt(stiffness / mass_real) / (2.0 * math.pi)
         particles_mask = broadcast_tensor(
-            particles_mask, gs.tc_bool, (self._solver.n_envs_, self._n_particles), ("envs_idx", "particles_idx")
+            True if particles_mask is None else particles_mask,
+            gs.tc_bool,
+            (self._solver.n_envs_, self._n_particles),
+            ("envs_idx", "particles_idx"),
         )
-        self._solver.set_particle_constraints(particles_mask, link_idx, stiffness, particles_start=self._particle_start)
+        self._solver.set_particle_constraints(
+            link_idx, particles_mask, frequency=frequency, particles_start=self._particle_start
+        )
 
     @gs.assert_built
     def remove_particle_constraints(self, particles_mask=None):

@@ -1,6 +1,6 @@
 """Typed specs an entity is constructed from, each class deciding the kind of entity and the solver simulating it."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from types import TracebackType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Self, TypeVar, overload
 
@@ -513,13 +513,13 @@ class ParticleSelection(_PartSelection[SpecT]):
         """Set on the selected particles the fields each of the options gives explicitly, overriding an earlier call."""
         return self._set(options)
 
-    def set_attached_link(self, attached_link: "RigidLink | indices.Link | None") -> Self:
-        """Set the rigid link the selected particles are attached to (see ``gs.options.Particle.attached_link``)."""
+    def set_attached_link(self, attached_link: "RigidLink | Sequence[RigidLink] | indices.Link | None") -> Self:
+        """Set the rigid links the selected particles are attached to (see ``gs.options.Particle.attached_link``)."""
         return self._set((Particle(attached_link=attached_link),))
 
-    def set_stiffness(self, stiffness: float) -> Self:
-        """Set the stiffness of the springs attaching the selected particles (see ``gs.options.Particle.stiffness``)."""
-        return self._set((Particle(stiffness=stiffness),))
+    def set_frequency(self, frequency: float) -> Self:
+        """Set the frequency of the springs attaching the selected particles (see ``gs.options.Particle.frequency``)."""
+        return self._set((Particle(frequency=frequency),))
 
 
 class Rigid(Spec["RigidEntity"]):
@@ -724,10 +724,9 @@ class MPM(Spec["MPMEntity"]):
 
         A selection resolves as the entity is added to the scene, among the rigid entities added before it. With the
         links of a robot and the skin wrapping them (see ``genesis.utils.morph_generator.link_shell``), each piece of
-        the skin is attached to its own link::
+        the skin is attached to the link it wraps::
 
-            for link in links:
-                skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
+            skin_spec.select(gs.indices.Particle.all()).set_attached_link(links)
 
         A selection selects again with ``select``, the nested selector resolving among the particles the selection
         holds. Between two particle selections, the later call applies. A selection that holds no particle raises as

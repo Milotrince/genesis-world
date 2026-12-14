@@ -59,7 +59,7 @@ def main():
 
     # Attach top particles of MPM cube to the rigid box
     mask = mpm_cube.get_particles_in_bbox((-0.08, -0.08, 0.41), (0.08, 0.08, 0.44))
-    mpm_cube.set_particle_constraints(mask, rigid_box.links[0].idx, stiffness=1e5)
+    mpm_cube.set_particle_constraints(rigid_box.links[0], mask, frequency=1500.0)
 
     n_steps = 500 if "PYTEST_VERSION" not in os.environ else 1
     initial_z = 0.55

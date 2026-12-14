@@ -93,23 +93,24 @@ class Particle(_FrozenOptions):
 
     Parameters
     ----------
-    attached_link : RigidLink | gs.indices.Link | None, optional
-        The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is
-        pulled toward the point of the link it stands at as the scene builds, and the link takes the reaction force, so
-        the skin weighs on the link and drags it. Particles inside a collision geom of the link get pushed out of it by
-        the contacts of the rigid entity, against that pull, so keep them outside the geoms (see
+    attached_link : RigidLink | Sequence[RigidLink] | gs.indices.Link | gs.indices.Entity | None, optional
+        The links of rigid entities the selected particles are attached to, as a skin on a skeleton. Each particle is
+        attached to the nearest of the links, its distance to a link being the one to the collision geoms of the link
+        at the neutral configuration of its entity, and an entity selector stands for all the links of its entities.
+        Each particle is pulled toward the point of its link it stands at as the scene builds, and the link takes the
+        reaction force, so the skin weighs on the link and drags it. Particles inside a collision geom of the link get
+        pushed out of it by the contacts of the rigid entity, against that pull, so keep them outside the geoms (see
         ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid entity with every MPM entity
         by ``needs_coup=False`` of its material. If None, the particles are attached to no link. Default is None.
-    stiffness : float, optional
-        The stiffness (N/m) of the critically damped spring pulling each attached particle toward its point of the link
-        (see ``MPMEntity.set_particle_constraints``). A stiffer spring holds the skin closer to the link, a softer one
-        lets it lag and sway behind the link as it moves. A skin much heavier than its links makes a stiff spring
-        unstable, since the links then take a reaction larger than they can follow within a substep: lower the stiffness
-        or the substep size if the rigid entity blows up. Default is 2e2.
+    frequency : float, optional
+        The natural frequency (Hz) of the critically damped spring pulling each attached particle toward its point of
+        the link (see ``MPMEntity.set_particle_constraints``). A higher frequency holds the skin closer to the link, a
+        lower one lets it lag and sway behind the link as it moves. The spring stiffness scales with the mass of the
+        particle, so a skin behaves the same whatever the size of its particles. Default is 50.
     """
 
     attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
-    stiffness: PositiveFloat = 2e2
+    frequency: PositiveFloat = 50.0
 
 
 def resolve_patch_positions(patch: "Patch", parts_pos: np.ndarray) -> np.ndarray:

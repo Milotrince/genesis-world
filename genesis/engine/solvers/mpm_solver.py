@@ -691,33 +691,35 @@ Please decrease the simulation timestep or adjust the material parameters."""
     @gs.assert_built
     @mutates
     def set_particle_constraints(
-        self, particles_mask, link_idx: int, stiffness: float, *, particles_start: int = 0
+        self, link_idx: int, particles_mask=None, *, frequency: float, particles_start: int = 0
     ) -> None:
         """
-        Attach some particles to a rigid link with critically damped springs.
+        Attach some particles to a rigid link with critically damped springs, the link taking their reaction.
 
-        Each particle is pulled toward the position it holds now, expressed in the frame of the link. A spring applies the
-        force -k (x - x_t) - 2 sqrt(k m) (v - v_t) to a particle of mass m, x_t and v_t being the position and velocity
-        of its target. The legacy coupler holds the springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
+        Each particle is pulled toward the position it holds now, expressed in the frame of the link. A spring of
+        natural frequency w applies the force -m w^2 (x - x_t) - 2 m w (v - v_t) to a particle of mass m, x_t and v_t
+        being the position and velocity of its target. The legacy coupler holds the springs (see
+        'LegacyCoupler.attach_mpm_particles_to_link').
 
         Parameters
         ----------
-        particles_mask : array_like, shape ([n_envs,] n_particles)
-            Boolean mask over consecutive particles of the solver, selecting those to attach.
         link_idx : int
             Global index of the rigid link.
-        stiffness : float
-            Stiffness of the springs.
+        particles_mask : None | array_like, shape ([n_envs,] n_particles), optional
+            Boolean mask over consecutive particles of the solver, selecting those to attach. If None, all particles
+            from `particles_start` on will be attached. Defaults to None.
+        frequency : float
+            Natural frequency (Hz) of the springs.
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
         """
         if not isinstance(link_idx, int):
             gs.raise_exception("link_idx must be an integer.")
-        if not isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
+        if not self._sim.coupler.is_mpm_link_attachable:
             gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")
         particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
         self._sim.coupler.attach_mpm_particles_to_link(
-            particles_mask, link_idx, stiffness, particles_start=particles_start, is_two_way=False
+            link_idx, particles_mask, frequency=frequency, particles_start=particles_start
         )
 
     def _broadcast_particles_mask(self, particles_mask, particles_start: int) -> torch.Tensor:
@@ -747,7 +749,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
         """
-        if isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
+        if self._sim.coupler.is_mpm_link_attachable:
             particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
             self._sim.coupler.detach_mpm_particles(particles_mask, particles_start=particles_start)
 
