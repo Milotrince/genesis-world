@@ -354,20 +354,21 @@ def kernel_cast_rays(
     sensors_max_range: qd.types.ndarray(ndim=1),
     sensors_no_hit_value: qd.types.ndarray(ndim=1),
     sensors_return_world_frame: qd.types.ndarray(ndim=1),
-    sensors_cache_start: qd.types.ndarray(ndim=1),
     sensors_ray_start: qd.types.ndarray(ndim=1),
-    sensors_n_rays: qd.types.ndarray(ndim=1),
-    sensors_return_points: qd.types.ndarray(ndim=1),
-    output_hits: qd.types.ndarray(ndim=2),
+    sensors_point_start: qd.types.ndarray(ndim=1),
+    output_points: qd.types.ndarray(ndim=3),
+    output_distances: qd.types.ndarray(ndim=2),
     target: qd.template(),
     eps: float,
+    has_any_points: qd.template(),
     is_merge: qd.template(),
     is_last: qd.template(),
 ):
     """Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast).
 
-    The output holds per environment, for each sensor from its cache start, the hit points of its rays when it returns
-    them (three values per ray), then the distances of its rays.
+    ``output_distances`` has shape ``(total_rays, B)`` and ``output_points`` has shape ``(total_point_rays, B, 3)``
+    with the environment varying fastest for coalesced memory writes. ``sensors_point_start[i_s]`` is ``-1`` when
+    sensor ``i_s`` has ``return_points=False``.
 
     `is_merge` and `is_last` chain the launches over several targets into one output: the first writes every slot and
     each later one overwrites a slot only with a closer hit. A miss never beats a hit of another launch whatever the
@@ -375,7 +376,7 @@ def kernel_cast_rays(
     the slot with the range, which every hit lies strictly below, and the last launch alone stamps `no_hit_value` on
     the slots still holding the range.
     """
-    B = output_hits.shape[-1]
+    B = output_distances.shape[1]
     # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
     for i_ray, i_b in qd.ndrange(rays_start.shape[0], B):
         i_s = rays_sensor_idx[i_ray]
@@ -390,28 +391,27 @@ def kernel_cast_rays(
         distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
-        i_ray_ = i_ray - sensors_ray_start[i_s]
-        i_cache_start = sensors_cache_start[i_s]
-        # The distances follow the block of the points when the sensor returns them
-        i_cache_dist = i_cache_start + i_ray_
-        if sensors_return_points[i_s]:
-            i_cache_dist += sensors_n_rays[i_s] * 3
-        if is_hit and (not is_merge or distance < output_hits[i_cache_dist, i_b]):
-            output_hits[i_cache_dist, i_b] = distance
-            if sensors_return_points[i_s]:
-                hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
-                if sensors_return_world_frame[i_s]:
-                    hit_point = ray_start + distance * ray_dir
-                for i in qd.static(range(3)):
-                    output_hits[i_cache_start + i_ray_ * 3 + i, i_b] = hit_point[i]
+        i_pt_start = sensors_point_start[i_s]
+        if is_hit and (not is_merge or distance < output_distances[i_ray, i_b]):
+            output_distances[i_ray, i_b] = distance
+            if qd.static(has_any_points):
+                if i_pt_start >= 0:
+                    i_pt = i_pt_start + (i_ray - sensors_ray_start[i_s])
+                    hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
+                    if sensors_return_world_frame[i_s]:
+                        hit_point = ray_start + distance * ray_dir
+                    for i in qd.static(range(3)):
+                        output_points[i_pt, i_b, i] = hit_point[i]
         elif not is_merge:
-            if sensors_return_points[i_s]:
-                for i in qd.static(range(3)):
-                    output_hits[i_cache_start + i_ray_ * 3 + i, i_b] = 0.0
-            output_hits[i_cache_dist, i_b] = sensors_no_hit_value[i_s] if is_last else max_range
+            if qd.static(has_any_points):
+                if i_pt_start >= 0:
+                    i_pt = i_pt_start + (i_ray - sensors_ray_start[i_s])
+                    for i in qd.static(range(3)):
+                        output_points[i_pt, i_b, i] = 0.0
+            output_distances[i_ray, i_b] = sensors_no_hit_value[i_s] if is_last else max_range
         elif is_last:
-            if output_hits[i_cache_dist, i_b] >= max_range:
-                output_hits[i_cache_dist, i_b] = sensors_no_hit_value[i_s]
+            if output_distances[i_ray, i_b] >= max_range:
+                output_distances[i_ray, i_b] = sensors_no_hit_value[i_s]
 
 
 @qd.kernel(fastcache=True)
