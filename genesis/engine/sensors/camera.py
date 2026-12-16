@@ -82,6 +82,9 @@ class MinimalVisualizerWrapper:
         self._context.build(scene)
         self._context.reset()
 
+    def destroy(self) -> None:
+        self._context.destroy()
+
 
 class BaseCameraWrapper:
     """
@@ -233,8 +236,8 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         links_quat = torch.zeros((n_envs_sel, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
         links_quat[..., 0] = 1.0
         for group in self.solver_groups:
-            pos = group.solver.get_links_pos(links_idx=group.links_idx, envs_idx=envs_idx, relative=False)
-            quat = group.solver.get_links_quat(links_idx=group.links_idx, envs_idx=envs_idx, relative=False)
+            pos = group.solver.get_links_pos(links_idx=group.links_idx, envs_idx=envs_idx, relative=False, copy=None)
+            quat = group.solver.get_links_quat(links_idx=group.links_idx, envs_idx=envs_idx, relative=False, copy=None)
             if self.n_envs == 0:
                 pos = pos[None]
                 quat = quat[None]
@@ -506,13 +509,15 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         resolved = self._resolve_sensors_idx(sensors_idx)
         if is_scalar:
             frames = self._render(resolved[0], envs_idx, copy=copy)
-            if isinstance(envs_idx, (int, np.integer)) or (envs_idx is None and self.n_envs == 0):
+            if self.n_envs == 0:
                 frames = frames[0]
             return CameraReturnType(rgb=frames)
 
         if copy is False:
             gs.raise_exception("Allocating memory is necessary but 'copy=False'.")
         frames = [self._render(i_s, envs_idx, copy=None) for i_s in resolved]
+        if not frames:
+            return CameraReturnType(rgb=None)
         if all(f.shape == frames[0].shape for f in frames[1:]):
             rgb = torch.stack(frames, dim=1)
         else:
@@ -556,6 +561,8 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
         super().__init__(sim, manager)
         self.renderer: Rasterizer | None = None
         self.context: RasterizerContext | None = None
+        # Whether the renderer and the context are the array's own, those of the viewer staying with the viewer
+        self._is_renderer_owned = False
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
@@ -582,6 +589,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             self.context.reset()
             self.renderer = Rasterizer(viewer=None, context=self.context)
             self.renderer.build()
+            self._is_renderer_owned = True
 
         self._camera_wrappers = [RasterizerCameraWrapper(sensor) for sensor in self._sensors]
         self._is_camera_registered = [False] * self.n_sensors
@@ -597,12 +605,12 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             self.context.reset()
 
     def destroy(self) -> None:
-        if self.renderer is not None:
+        if self._is_renderer_owned:
             self.renderer.destroy()
-            self.renderer = None
-        if self.context is not None:
             self.context.destroy()
-            self.context = None
+            self._is_renderer_owned = False
+        self.renderer = None
+        self.context = None
         super().destroy()
 
     def _get_view(self, i_s: int) -> CameraView:
@@ -812,6 +820,8 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
             gs.raise_exception(
                 f"All BatchRendererCameraSensor instances must have the same resolution. Found: {resolutions}"
             )
+        if len({sensor.options.use_rasterizer for sensor in self._sensors}) > 1:
+            gs.raise_exception("All BatchRendererCameraSensor instances must have the same 'use_rasterizer'.")
 
         self._camera_wrappers = [BatchRendererCameraWrapper(sensor, self.n_envs) for sensor in self._sensors]
         br_options = BatchRendererOptions(use_rasterizer=self._sensors[0].options.use_rasterizer)
@@ -842,7 +852,9 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
         if self.renderer is not None:
             self.renderer.destroy()
             self.renderer = None
-        self.visualizer_wrapper = None
+        if self.visualizer_wrapper is not None:
+            self.visualizer_wrapper.destroy()
+            self.visualizer_wrapper = None
         super().destroy()
 
     def _get_view(self, i_s: int) -> CameraView:

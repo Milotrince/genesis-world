@@ -112,7 +112,10 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             [-1 if sl is None else sl.start for sl in points_layout.sensor_slices], dtype=gs.tc_int, device=gs.device
         )
         self._has_any_points: bool = points_layout.total_count > 0
-        self._dummy_points = torch.empty((1, 1, 3), dtype=gs.tc_float, device=gs.device)
+        # The kernel takes a points buffer even when no sensor returns points
+        self._dummy_points = (
+            None if self._has_any_points else torch.empty((1, 1, 3), dtype=gs.tc_float, device=gs.device)
+        )
         self.return_world_frame = torch.tensor(
             [sensor.options.return_world_frame for sensor in self._sensors], dtype=gs.tc_bool, device=gs.device
         )
@@ -144,8 +147,8 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         links_pos = self.links_pos
         links_quat = self.links_quat
         for group in self.solver_groups:
-            pos = group.solver.get_links_pos(links_idx=group.links_idx)
-            quat = group.solver.get_links_quat(links_idx=group.links_idx)
+            pos = group.solver.get_links_pos(links_idx=group.links_idx, copy=None)
+            quat = group.solver.get_links_quat(links_idx=group.links_idx, copy=None)
             if group.solver.n_envs == 0:
                 pos = pos[None]
                 quat = quat[None]

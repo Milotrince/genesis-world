@@ -542,7 +542,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         voxel_size_list: list[torch.Tensor] = []
         voxel_volume_list: list[torch.Tensor] = []
         self.K2_spectral: list[torch.Tensor] = []
-        self.sensor_surface_mask: list[torch.Tensor] = []
+        sensors_surface_mask: list[torch.Tensor] = []
         self.heat_generation: list[torch.Tensor | None] = []
         for sensor in self._sensors:
             opts = sensor.options
@@ -570,7 +570,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             self.K2_spectral.append(
                 _compute_K2_rfft3(nx * 2, ny * 2, nz * 2, dx, dy, dz, gs.device, gs.tc_float, gs.EPS)
             )
-            self.sensor_surface_mask.append(_compute_surface_mask(nx, ny, nz, gs.device).to(gs.tc_float))
+            sensors_surface_mask.append(_compute_surface_mask(nx, ny, nz, gs.device).to(gs.tc_float))
             if opts.heat_generation is not None:
                 q = torch.tensor(opts.heat_generation, dtype=gs.tc_float, device=gs.device)
                 if q.shape != (nx, ny, nz):
@@ -601,9 +601,9 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         ]
         self._voxel_alphas = torch.tensor(voxel_alphas, dtype=gs.tc_float, device=gs.device).unsqueeze(0)
         sensors_mat_idx = self.link_to_material_idx[self.links_idx]
-        self._sensors_base_T = self.link_material_properties[_PROP_IDX.BASE_TEMP][sensors_mat_idx]
         voxel_sensor_idx = voxel_layout.elem_sensor_idx
-        self._voxel_surface_mask = torch.cat([mask.reshape(-1) for mask in self.sensor_surface_mask]).unsqueeze(0)
+        self._voxels_base_T = self.link_material_properties[_PROP_IDX.BASE_TEMP][sensors_mat_idx][voxel_sensor_idx]
+        self._voxel_surface_mask = torch.cat([mask.reshape(-1) for mask in sensors_surface_mask]).unsqueeze(0)
         self._voxel_emissivity = self.link_material_properties[_PROP_IDX.EMISSIVITY][sensors_mat_idx][
             voxel_sensor_idx
         ].unsqueeze(0)
@@ -620,9 +620,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         self._debug_cells_verts: list[torch.Tensor | None] = [None] * self.n_sensors
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
-        super().reset(envs_idx)
-        for i_s, sl in enumerate(self._return_layouts[0].sensor_slices):
-            self._ground_truth_cache[indices_to_mask(envs_idx, sl)] = self._sensors_base_T[i_s]
+        super().reset(envs_idx, value=self._voxels_base_T)
         if self.link_temps.numel() > 0:
             self.link_temps[indices_to_mask(envs_idx)] = self._base_T_per_link
         self.changelog.add(StateChange.DYNAMICS, envs_idx=envs_idx)

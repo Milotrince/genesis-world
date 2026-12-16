@@ -349,8 +349,8 @@ class ViscoelasticHysteresisArrayMixin:
                 self.has_any_hysteresis = True
 
         if self.has_any_hysteresis:
-            self.hysteresis_strength = torch.tensor(strengths, dtype=gs.tc_float, device=gs.device)
-            self.hysteresis_alpha = torch.tensor(alphas, dtype=gs.tc_float, device=gs.device)
+            sensors_strength = torch.tensor(strengths, dtype=gs.tc_float, device=gs.device)
+            sensors_alpha = torch.tensor(alphas, dtype=gs.tc_float, device=gs.device)
             strength_leaves: list[torch.Tensor | None] = []
             alpha_leaves: list[torch.Tensor | None] = []
             xi_leaves: list[torch.Tensor | None] = []
@@ -364,14 +364,10 @@ class ViscoelasticHysteresisArrayMixin:
                     continue
                 trailing = (1,) * len(lay.elem_shape)
                 strength_leaves.append(
-                    self.hysteresis_strength[lay.elem_sensor_idx]
-                    .to(dtype=lay.dtype)
-                    .reshape(1, lay.total_count, *trailing)
+                    sensors_strength[lay.elem_sensor_idx].to(dtype=lay.dtype).reshape(1, lay.total_count, *trailing)
                 )
                 alpha_leaves.append(
-                    self.hysteresis_alpha[lay.elem_sensor_idx]
-                    .to(dtype=lay.dtype)
-                    .reshape(1, lay.total_count, *trailing)
+                    sensors_alpha[lay.elem_sensor_idx].to(dtype=lay.dtype).reshape(1, lay.total_count, *trailing)
                 )
                 xi_leaves.append(
                     torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)

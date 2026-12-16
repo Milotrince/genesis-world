@@ -347,8 +347,8 @@ def kernel_cast_ray(
 @qd.kernel
 def kernel_cast_rays(
     rays_sensor_idx: qd.types.ndarray(ndim=1),
-    sensors_link_pos: qd.types.ndarray(ndim=3),
-    sensors_link_quat: qd.types.ndarray(ndim=3),
+    sensors_pos: qd.types.ndarray(ndim=3),
+    sensors_quat: qd.types.ndarray(ndim=3),
     rays_start: qd.types.ndarray(ndim=2),
     rays_dir: qd.types.ndarray(ndim=2),
     sensors_max_range: qd.types.ndarray(ndim=1),
@@ -380,21 +380,25 @@ def kernel_cast_rays(
     # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
     for i_ray, i_b in qd.ndrange(rays_start.shape[0], B):
         i_s = rays_sensor_idx[i_ray]
-        link_pos = qd.Vector([sensors_link_pos[i_b, i_s, i] for i in qd.static(range(3))])
-        link_quat = qd.Vector([sensors_link_quat[i_b, i_s, i] for i in qd.static(range(4))])
+        sensor_pos = qd.Vector([sensors_pos[i_b, i_s, i] for i in qd.static(range(3))])
+        sensor_quat = qd.Vector([sensors_quat[i_b, i_s, i] for i in qd.static(range(4))])
         ray_start = gu.qd_transform_by_trans_quat(
-            qd.Vector([rays_start[i_ray, 0], rays_start[i_ray, 1], rays_start[i_ray, 2]]), link_pos, link_quat
+            qd.Vector([rays_start[i_ray, 0], rays_start[i_ray, 1], rays_start[i_ray, 2]]), sensor_pos, sensor_quat
         )
         ray_dir_local = qd.Vector([rays_dir[i_ray, 0], rays_dir[i_ray, 1], rays_dir[i_ray, 2]])
-        ray_dir = gu.qd_normalize(gu.qd_transform_by_quat(ray_dir_local, link_quat), eps)
+        ray_dir = gu.qd_normalize(gu.qd_transform_by_quat(ray_dir_local, sensor_quat), eps)
         max_range = sensors_max_range[i_s]
         distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
-        i_pt_start = sensors_point_start[i_s]
-        if is_hit and (not is_merge or distance < output_distances[i_ray, i_b]):
+        # A launch merging into the output of an earlier one keeps a hit only where it is closer
+        is_written = is_hit
+        if qd.static(is_merge):
+            is_written = is_hit and distance < output_distances[i_ray, i_b]
+        if is_written:
             output_distances[i_ray, i_b] = distance
             if qd.static(has_any_points):
+                i_pt_start = sensors_point_start[i_s]
                 if i_pt_start >= 0:
                     i_pt = i_pt_start + (i_ray - sensors_ray_start[i_s])
                     hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
@@ -402,14 +406,15 @@ def kernel_cast_rays(
                         hit_point = ray_start + distance * ray_dir
                     for i in qd.static(range(3)):
                         output_points[i_pt, i_b, i] = hit_point[i]
-        elif not is_merge:
+        elif qd.static(not is_merge):
             if qd.static(has_any_points):
+                i_pt_start = sensors_point_start[i_s]
                 if i_pt_start >= 0:
                     i_pt = i_pt_start + (i_ray - sensors_ray_start[i_s])
                     for i in qd.static(range(3)):
                         output_points[i_pt, i_b, i] = 0.0
             output_distances[i_ray, i_b] = sensors_no_hit_value[i_s] if is_last else max_range
-        elif is_last:
+        elif qd.static(is_last):
             if output_distances[i_ray, i_b] >= max_range:
                 output_distances[i_ray, i_b] = sensors_no_hit_value[i_s]
 

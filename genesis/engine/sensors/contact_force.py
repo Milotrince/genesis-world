@@ -249,7 +249,7 @@ class ContactForceSensorArray(
             raw_data.zero_()
             return
 
-        links_quat = self.solver.get_links_quat()
+        links_quat = self.solver.get_links_quat(copy=None)
         if self.solver.n_envs == 0:
             links_quat = links_quat[None]
 

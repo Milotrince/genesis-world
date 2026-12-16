@@ -1628,10 +1628,10 @@ class ElastomerTaxelSensorArray(
                 grid_tangent_u_list.append(zeros3)
                 grid_tangent_v_list.append(zeros3)
 
-        self.elastomer_geom_idx = torch.cat(elastomer_geom_idx_list, dim=0)
-        self.elastomer_geom_active_envs_mask = torch.cat(elastomer_geom_active_list, dim=0)
-        self.sensor_elastomer_geom_start = torch.tensor(sensor_elastomer_geom_start, dtype=gs.tc_int, device=gs.device)
-        self.sensor_elastomer_geom_n = torch.tensor(sensor_elastomer_geom_n, dtype=gs.tc_int, device=gs.device)
+        elastomer_geoms_idx = torch.cat(elastomer_geom_idx_list, dim=0)
+        elastomer_geoms_is_active = torch.cat(elastomer_geom_active_list, dim=0)
+        elastomer_sensors_geom_start = torch.tensor(sensor_elastomer_geom_start, dtype=gs.tc_int, device=gs.device)
+        elastomer_sensors_n_geoms = torch.tensor(sensor_elastomer_geom_n, dtype=gs.tc_int, device=gs.device)
 
         self.track_geom_idx = torch.cat(track_geom_idx_list, dim=0)
         self.track_geom_active_envs_mask = torch.cat(track_geom_active_list, dim=0)
@@ -1646,8 +1646,6 @@ class ElastomerTaxelSensorArray(
         self.normal_exponent = torch.tensor(normal_exponent_list, dtype=gs.tc_float, device=gs.device)
         self.compressibility = torch.tensor(compressibility_list, dtype=gs.tc_float, device=gs.device)
         self.dilation_reg = torch.tensor(dilation_reg_list, dtype=gs.tc_float, device=gs.device)
-        self.shear_anchor_sd_enter = torch.tensor(shear_anchor_sd_enter_list, dtype=gs.tc_float, device=gs.device)
-        self.shear_anchor_sd_exit = torch.tensor(shear_anchor_sd_exit_list, dtype=gs.tc_float, device=gs.device)
 
         self.use_grid_fft = torch.tensor(use_grid_fft_list, dtype=gs.tc_bool, device=gs.device)
         self.grid_normal = torch.stack(grid_normal_list, dim=0)
@@ -1666,7 +1664,6 @@ class ElastomerTaxelSensorArray(
         self.shear_active_pc_idx = torch.zeros((total_n_surface, n_envs_), dtype=gs.tc_int, device=gs.device)
         self.shear_active_pc_count = torch.zeros((n_sensors, n_envs_), dtype=gs.tc_int, device=gs.device)
 
-        sensor_pc_n_np = tensor_to_array(self.sensor_pc_n)
         closest_queries = []
         if self.contact_depth_query == "raycast":
             # The probes reach the tracked geoms of their sensor, and the tracked points the elastomer geoms of theirs,
@@ -1674,9 +1671,9 @@ class ElastomerTaxelSensorArray(
             for queries_sensor_idx, sensors_n_geoms, geoms_idx in (
                 (tensor_to_array(self.probe_sensor_idx), self.sensor_track_geom_n, self.track_geom_idx),
                 (
-                    np.repeat(np.arange(n_sensors, dtype=gs.np_int), sensor_pc_n_np),
-                    self.sensor_elastomer_geom_n,
-                    self.elastomer_geom_idx,
+                    np.repeat(np.arange(n_sensors, dtype=gs.np_int), self._sensor_pc_n_list),
+                    elastomer_sensors_n_geoms,
+                    elastomer_geoms_idx,
                 ),
             ):
                 is_candidate = np.zeros((n_sensors, solver.n_geoms, 1), dtype=bool)
@@ -1696,17 +1693,17 @@ class ElastomerTaxelSensorArray(
             elastomer_geoms = ElastomerGeoms(
                 sizes=dict(
                     elastomer_sensors=n_sensors,
-                    elastomer_geoms=len(self.elastomer_geom_idx),
+                    elastomer_geoms=len(elastomer_geoms_idx),
                     envs=n_envs_,
                 )
             )
             for elastomer_field, values in (
-                (elastomer_geoms.sensors_geom_start, self.sensor_elastomer_geom_start),
-                (elastomer_geoms.sensors_n_geoms, self.sensor_elastomer_geom_n),
-                (elastomer_geoms.sensors_sd_enter, self.shear_anchor_sd_enter),
-                (elastomer_geoms.sensors_sd_exit, self.shear_anchor_sd_exit),
-                (elastomer_geoms.geoms_idx, self.elastomer_geom_idx),
-                (elastomer_geoms.geoms_is_active, self.elastomer_geom_active_envs_mask),
+                (elastomer_geoms.sensors_geom_start, elastomer_sensors_geom_start),
+                (elastomer_geoms.sensors_n_geoms, elastomer_sensors_n_geoms),
+                (elastomer_geoms.sensors_sd_enter, np.array(shear_anchor_sd_enter_list, dtype=gs.np_float)),
+                (elastomer_geoms.sensors_sd_exit, np.array(shear_anchor_sd_exit_list, dtype=gs.np_float)),
+                (elastomer_geoms.geoms_idx, elastomer_geoms_idx),
+                (elastomer_geoms.geoms_is_active, elastomer_geoms_is_active),
             ):
                 elastomer_field.from_numpy(tensor_to_array(values))
             is_raycast = self.contact_depth_query == "raycast"

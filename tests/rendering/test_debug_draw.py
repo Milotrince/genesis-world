@@ -290,8 +290,9 @@ def test_tactile_debug_markers(show_viewer, n_envs, tol):
         ),
         show_viewer=show_viewer,
     )
-    plane = scene.add_entity(
+    scene.add_entity(
         gs.morphs.Plane(),
+        name="plane",
     )
     box_a = scene.add_entity(
         gs.morphs.Box(
@@ -326,7 +327,7 @@ def test_tactile_debug_markers(show_viewer, n_envs, tol):
             probe_local_pos=probes_bottom_top,
             probe_local_normal=normals_bottom_top,
             probe_radius=0.02,
-            track_link_idx=[plane.base_link.idx],
+            track_link_idx=gs.indices.Entity.named("plane"),
             debug_probe_color=prox_rgb,
             draw_debug=True,
         )
@@ -336,7 +337,7 @@ def test_tactile_debug_markers(show_viewer, n_envs, tol):
             probe_local_pos=probes_bottom_top,
             probe_local_normal=normals_bottom_top,
             probe_radius=0.02,
-            track_link_idx=[plane.base_link.idx],
+            track_link_idx=gs.indices.Entity.named("plane"),
             debug_probe_color=prox_rgb,
         )
     )
@@ -345,7 +346,7 @@ def test_tactile_debug_markers(show_viewer, n_envs, tol):
             probe_local_pos=probes_bottom_top,
             probe_local_normal=normals_bottom_top,
             probe_radius=0.02,
-            track_link_idx=[plane.base_link.idx],
+            track_link_idx=gs.indices.Entity.named("plane"),
             debug_probe_color=prox_rgb,
             draw_debug=True,
         )
@@ -358,7 +359,7 @@ def test_tactile_debug_markers(show_viewer, n_envs, tol):
     # Confirm mixed contact state so the union check catches overwriting probe activity with contact activity.
     depths = depth_sensor.read()
     assert (depths[..., 0] > 0.0).all()
-    assert (depths[..., 1] == 0.0).all()
+    assert_equal(depths[..., 1], 0.0)
 
     scene.sim.render_context.get_markers()
     scene.step()

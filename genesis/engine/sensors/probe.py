@@ -11,7 +11,7 @@ import genesis.utils.geom as gu
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange, TrackableMixin
 from genesis.options.sensors.tactile import TactileProbeSensorOptionsMixin
-from genesis.typing import IndexType
+from genesis.typing import IndexType, NumericType
 from genesis.utils.misc import BuildableMixin, indices_to_mask, tensor_to_array
 
 from .base_sensor import _select_layout_elems
@@ -168,12 +168,15 @@ class ProbeSensorArrayMixin:
         probe_sel, total_sel = self._resolve_probes_sel(resolved)
         if not resolved:
             return
-        if not isinstance(value, (int, float)):
+        if not isinstance(value, NumericType):
             t = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
-            if t.numel() == total_sel:
-                value = t.reshape(-1)
-            elif t.ndim >= 2 and t.shape[-1] == total_sel:
+            if t.ndim == 0:
                 value = t
+            elif t.numel() == total_sel:
+                value = t.reshape(-1)
+            elif t.ndim >= 2 and math.prod(t.shape[1:]) == total_sel:
+                # One value per probe for each selected environment, the probes of a grid in its row-major order
+                value = t.reshape((t.shape[0], total_sel))
             else:
                 gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
         self._set_field(value, self.probe_gains, envs_idx=envs_idx, col_idx=probe_sel)

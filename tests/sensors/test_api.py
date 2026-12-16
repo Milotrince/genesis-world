@@ -124,7 +124,7 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_mixed_dtype_structured_fields(n_envs):
+def test_mixed_dtype_structured_fields(sensor_types_registry, show_viewer, n_envs):
     # A custom sensor can declare heterogeneous field dtypes (uint8 RGB + float depth) via FieldSpec on a NamedTuple.
     # Hardware imperfections apply to float fields while leaving non-float fields untouched; delay and structured
     # `scene.read_sensors()` preserve each field's dtype, shape, and per-sensor slice.
@@ -168,7 +168,11 @@ def test_mixed_dtype_structured_fields(n_envs):
         sim_options=gs.options.SimOptions(
             dt=DT,
         ),
-        show_viewer=False,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -2.0, 1.5),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
     )
     scene.add_entity(
         gs.morphs.Plane(),
@@ -211,7 +215,7 @@ def test_mixed_dtype_structured_fields(n_envs):
 
 
 @pytest.mark.required
-def test_pipeline_contract(tol):
+def test_pipeline_contract(sensor_types_registry, tol):
     # Two synthetic sensor families share a single scene/build:
     #   * `FakePipelineSensor` is a vector sensor whose components each take a different
     #     (physics_imp, measured_only_imp, transform_alpha, hardware_imp) path, so GT-cleanliness, physics
@@ -444,7 +448,7 @@ def test_pipeline_contract(tol):
 
 
 @pytest.mark.required
-def test_pipeline_contract_uint8_delay(tol):
+def test_pipeline_contract_uint8_delay(sensor_types_registry, tol):
     # ZOH delay sampling must work on non-float return dtypes. A sensor whose `_post_process` casts a float
     # intermediate to a `uint8` return stores `uint8` snapshots in the per-class return-space ring; delay
     # sampling reads those slots verbatim (the dtype-safe ZOH default). Verifies the slot is correctly typed
@@ -696,6 +700,98 @@ def test_shared_context(show_viewer):
 
 
 @pytest.mark.required
+def test_add_sensor_rejection_recovery(show_viewer):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.6, -0.6, 0.4),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.049),
+        ),
+    )
+    # The only sensor of its type is rejected, which leaves the scene as if it had never been added
+    with pytest.raises(gs.GenesisException, match="is attached to an entity"):
+        scene.add_sensor(gs.sensors.ContactForce())
+    contact = box.add_sensor(gs.sensors.Contact())
+    scene.build()
+    scene.step()
+
+    assert set(scene.read_sensors()) == {gs.sensors.types.Contact}
+    assert contact.read().all()
+
+
+@pytest.mark.required
+def test_imperfection_setter_input_forms(show_viewer, tol):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.6, -0.6, 0.4),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.049),
+        ),
+    )
+    imu = box.add_sensor(gs.sensors.IMU())
+    probe = box.add_sensor(
+        gs.sensors.ContactDepthProbe(
+            probe_local_pos=((0.0, 0.0, -0.05),),
+            probe_radius=0.01,
+        )
+    )
+    # A grid of probes, one row of two
+    probes_grid = box.add_sensor(
+        gs.sensors.ContactDepthProbe(
+            probe_local_pos=(((0.02, 0.0, -0.05), (-0.02, 0.0, -0.05)),),
+            probe_radius=0.01,
+        )
+    )
+    scene.build(n_envs=2)
+
+    # A scalar of any type sets every element of a sensor with several fields
+    for bias in (0.1, np.float32(0.2), torch.tensor(0.3, device=gs.device)):
+        imu.set_bias(bias)
+        scene.step()
+        for measured, ground_truth in zip(imu.read(), imu.read_ground_truth()):
+            assert_allclose(measured - ground_truth, bias, tol=tol)
+    # A rejected value leaves the previous one in place
+    with pytest.raises(gs.GenesisException, match="imperfection values"):
+        imu.set_bias((1.0,) * 10)
+    scene.step()
+    assert_allclose(imu.read().lin_acc - imu.read_ground_truth().lin_acc, 0.3, tol=tol)
+
+    # One value per environment for a sensor holding a single element
+    probe.set_bias((0.01, 0.02))
+    scene.step()
+    assert_allclose(probe.read() - probe.read_ground_truth(), ((0.01,), (0.02,)), tol=tol)
+
+    # The gain scales the measured depth of each probe: a scalar of any type, or a grid per environment
+    probes_grid.set_probe_gain(np.float32(2.0))
+    scene.step()
+    depth = probes_grid.read_ground_truth()
+    assert (depth > 0.0).all()
+    assert_allclose(probes_grid.read(), 2.0 * depth, tol=tol)
+    gains = torch.tensor(((1.0, 2.0), (3.0, 4.0)), dtype=gs.tc_float, device=gs.device)[:, None, :]
+    probes_grid.set_probe_gain(gains)
+    scene.step()
+    assert_allclose(probes_grid.read(), gains * probes_grid.read_ground_truth(), tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 3])
 def test_read_sensors_bulk_api(show_viewer, n_envs):
     scene = gs.Scene(
@@ -905,9 +1001,6 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
                     sensors = [sensor for sensor in sensors if owner is scene or sensor.entity is owner]
                     if not sensors:
                         assert type_tag not in data
-                        continue
-                    # A camera read drops the environment axis of a scalar 'envs_idx', which the bulk read keeps
-                    if type_tag == gs.sensors.types.RasterizerCameraOptions and isinstance(envs_idx, int):
                         continue
                     has_history = any(sensor.options.history_length > 0 for sensor in sensors)
                     axis = n_batch_dims + has_history

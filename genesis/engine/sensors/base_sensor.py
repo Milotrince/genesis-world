@@ -219,6 +219,9 @@ def _write_imperfection_leaf(
             v = v if v.ndim == 0 else v.reshape(expected_shape)
         elif v.ndim >= 2 and v.shape[1:] in accepted:
             v = v.reshape((v.shape[0], *expected_shape))
+        elif v.ndim == 1 and expected_numel == 1:
+            # One value per selected environment for a sensor holding a single element
+            v = v.reshape((v.shape[0], *expected_shape))
         else:
             gs.raise_exception(
                 f"Imperfection value shape {tuple(v.shape)} does not match sensor shape "
@@ -793,8 +796,11 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         """Return the sensor indices attached to ``entity_idx`` (``-1`` for static), or ``None``."""
         return self._entity_sensors_idx.get(-1 if entity_idx < 0 else entity_idx)
 
-    def reset(self, envs_idx: IndexType | None = None) -> None:
-        """Reset the sensors of the type in the given environments, clearing every cache and ring."""
+    def reset(self, envs_idx: IndexType | None = None, value: float | torch.Tensor = 0.0) -> None:
+        """Reset the sensors of the type in the given environments, filling every cache and ring with a value.
+
+        The value broadcasts against the elements of a field, so a per-element tensor gives each element its own.
+        """
         self._check_envs_idx(envs_idx)
         if not self.has_ring_pipeline:
             return
@@ -807,12 +813,12 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         ):
             for leaf in leaves:
                 if leaf is not None:
-                    leaf[envs_mask] = 0
+                    leaf[envs_mask] = value
         for rings in (self._gt_tl_rings, self._m_tl_rings, self._gt_ret_rings, self._m_ret_rings):
             if rings is not None:
                 for leaf_ring in rings:
                     if leaf_ring is not None:
-                        leaf_ring.buffer[ring_mask] = 0
+                        leaf_ring.buffer[ring_mask] = value
 
     def destroy(self) -> None:
         """Release the resources of the type when the scene is destroyed."""
@@ -1197,7 +1203,9 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
             ]
             if not active:
                 continue
-            if isinstance(value, NumericType):
+            if isinstance(value, NumericType) or (
+                isinstance(value, (np.ndarray, np.generic, torch.Tensor)) and value.ndim == 0
+            ):
                 for _, leaf, layout in active:
                     _write_imperfection_leaf(leaf, layout, i_s, value, envs_idx)
             elif self._int_data_cls is not None and isinstance(value, self._int_data_cls):
@@ -1256,8 +1264,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                 self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
                 self.has_any_noise |= _may_be_nonzero(opts.noise)
 
-    def reset(self, envs_idx: IndexType | None = None) -> None:
-        super().reset(envs_idx)
+    def reset(self, envs_idx: IndexType | None = None, value: float | torch.Tensor = 0.0) -> None:
+        super().reset(envs_idx, value)
         envs_mask = indices_to_mask(envs_idx)
         for leaf in self._cur_random_walk:
             if leaf is not None:
