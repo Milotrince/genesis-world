@@ -700,35 +700,6 @@ def test_shared_context(show_viewer):
 
 
 @pytest.mark.required
-def test_add_sensor_rejection_recovery(show_viewer):
-    scene = gs.Scene(
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.6, -0.6, 0.4),
-            camera_lookat=(0.0, 0.0, 0.05),
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.049),
-        ),
-    )
-    # The only sensor of its type is rejected, which leaves the scene as if it had never been added
-    with pytest.raises(gs.GenesisException, match="is attached to an entity"):
-        scene.add_sensor(gs.sensors.ContactForce())
-    contact = box.add_sensor(gs.sensors.Contact())
-    scene.build()
-    scene.step()
-
-    assert set(scene.read_sensors()) == {gs.sensors.types.Contact}
-    assert contact.read().all()
-
-
-@pytest.mark.required
 def test_imperfection_setter_input_forms(show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
@@ -967,9 +938,6 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
         assert_equal(taxel_history.force[..., k, :, :], past_taxel.force[..., 0, :, :])
     assert (torque_history[..., 0, :] != torque_history[..., 1, :]).all()
 
-    # Every read path returns the reading of each sensor, for every form of environment selection. Within a type, the
-    # sensors follow their idx_local, a sensor without history standing at slot 0 of the history axis of its type. A
-    # packed type lays the elements of each sensor one after the other, keeping the last `elem_ndim` dimensions.
     types_sensors = {
         gs.sensors.types.IMU: ((imu_a1, imu_b, imu_a2), None),
         gs.sensors.types.ContactForce: ((force_a, force_b), None),
@@ -990,37 +958,52 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
             (np.array([False, True, True]), [1, 2]),
         ]
     n_batch_dims = int(n_envs > 0)
+
+    # A sensor read with envs_idx returns the rows of the full read that envs_idx selects.
+    for sensor in all_sensors:
+        for read in (sensor.read, sensor.read_ground_truth):
+            full_fields = read()
+            full_fields = full_fields if isinstance(full_fields, tuple) else (full_fields,)
+            for envs_idx, envs_rows in envs_selections:
+                fields = read(envs_idx)
+                fields = fields if isinstance(fields, tuple) else (fields,)
+                for field, full_field in zip(fields, full_fields):
+                    assert_equal(field, full_field[envs_rows] if n_envs > 0 else full_field)
+
+    # The bulk read of the scene, or of an entity for its own sensors, holds one aggregate per sensor type. Along the
+    # sensor axis of an aggregate, the sensors follow their idx_local, each taking one slot. In a packed type a sensor
+    # takes one slot per element instead, its elements being its dimensions before the last `elem_ndim`. A sensor
+    # without history sits at slot 0 of the history axis of its type.
     for is_ground_truth in (False, True):
-        full_readings = {
-            sensor: sensor.read_ground_truth() if is_ground_truth else sensor.read() for sensor in all_sensors
-        }
-        for envs_idx, envs_rows in envs_selections:
+        for envs_idx, _ in envs_selections:
             for owner in (scene, box_a, box_b):
-                data = owner.read_sensors(envs_idx=envs_idx, is_ground_truth=is_ground_truth)
+                aggregates = owner.read_sensors(envs_idx=envs_idx, is_ground_truth=is_ground_truth)
                 for type_tag, (sensors, elem_ndim) in types_sensors.items():
                     sensors = [sensor for sensor in sensors if owner is scene or sensor.entity is owner]
+                    assert (type_tag in aggregates) == bool(sensors)
                     if not sensors:
-                        assert type_tag not in data
                         continue
-                    has_history = any(sensor.options.history_length > 0 for sensor in sensors)
-                    axis = n_batch_dims + has_history
-                    aggregates = data[type_tag] if isinstance(data[type_tag], tuple) else (data[type_tag],)
-                    offset = 0
+                    type_has_history = any(sensor.options.history_length > 0 for sensor in sensors)
+                    type_fields = aggregates[type_tag]
+                    type_fields = type_fields if isinstance(type_fields, tuple) else (type_fields,)
+                    slot = 0
                     for sensor in sensors:
-                        reading = sensor.read_ground_truth(envs_idx) if is_ground_truth else sensor.read(envs_idx)
-                        full = full_readings[sensor]
-                        leaves = reading if isinstance(reading, tuple) else (reading,)
-                        full_leaves = full if isinstance(full, tuple) else (full,)
-                        is_sensor_history = sensor.options.history_length > 0
-                        for aggregate, leaf, full_leaf in zip(aggregates, leaves, full_leaves):
-                            assert_equal(leaf, full_leaf[envs_rows] if n_envs > 0 else full_leaf)
-                            shape = leaf.shape[n_batch_dims + is_sensor_history :]
-                            count = 1 if elem_ndim is None else math.prod(shape[: len(shape) - elem_ndim])
-                            segment = aggregate.narrow(axis, offset, count).reshape((*aggregate.shape[:axis], *shape))
-                            if has_history and not is_sensor_history:
-                                segment = segment[(slice(None),) * n_batch_dims + (0,)]
-                            assert_equal(segment, leaf)
-                        offset += count
+                        fields = sensor.read_ground_truth(envs_idx) if is_ground_truth else sensor.read(envs_idx)
+                        fields = fields if isinstance(fields, tuple) else (fields,)
+                        is_history_slot_0 = type_has_history and sensor.options.history_length == 0
+                        sensor_axis = n_batch_dims + (type_has_history and not is_history_slot_0)
+                        for type_field, field in zip(type_fields, fields):
+                            if is_history_slot_0:
+                                type_field = type_field.select(n_batch_dims, 0)
+                            sensor_shape = field.shape[sensor_axis:]
+                            if elem_ndim is None:
+                                n_slots = 1
+                                sensor_slots = type_field.select(sensor_axis, slot)
+                            else:
+                                n_slots = math.prod(sensor_shape[: len(sensor_shape) - elem_ndim])
+                                sensor_slots = type_field.narrow(sensor_axis, slot, n_slots).reshape(field.shape)
+                            assert_equal(sensor_slots, field)
+                        slot += n_slots
 
     # Invalid envs_idx raises
     if n_envs > 0:

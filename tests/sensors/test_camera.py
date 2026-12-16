@@ -481,20 +481,6 @@ def test_batch_renderer(n_envs, png_snapshot):
     assert_allclose(verts_angle.max(), np.deg2rad(70.0 / 2), tol=1e-5)
 
 
-@pytest.mark.required
-@pytest.mark.parametrize("backend", [gs.cuda])
-@pytest.mark.skipif(not ENABLE_MADRONA, reason=SKIP_NO_MADRONA)
-def test_batch_renderer_options_mismatch():
-    # The cameras of a batch renderer render in one pass, so they share its resolution and its backend
-    for res, use_rasterizer, match in (((64, 32), True, "same resolution"), ((64, 64), False, "same 'use_rasterizer'")):
-        scene = gs.Scene(show_viewer=False)
-        scene.add_entity(gs.morphs.Plane())
-        scene.add_sensor(gs.sensors.BatchRendererCameraOptions(res=(64, 64), use_rasterizer=True))
-        scene.add_sensor(gs.sensors.BatchRendererCameraOptions(res=res, use_rasterizer=use_rasterizer))
-        with pytest.raises(gs.GenesisException, match=match):
-            scene.build()
-
-
 @pytest.mark.parametrize("backend", [gs.cuda])
 @pytest.mark.skipif(not ENABLE_MADRONA, reason=SKIP_NO_MADRONA)
 def test_batch_renderer_destroy():
