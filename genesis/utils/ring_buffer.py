@@ -8,8 +8,8 @@ class TensorRingBuffer:
     A fixed-capacity ring over an existing torch tensor, its first dimension holding the slots.
 
     ``idx`` is a 0-d host integer tensor pointing to the most recent slot (``-1`` before the first rotation), kept on
-    the host because reading a device index on every lookup would block on the device queue. Paired or per-field rings
-    may share one ``idx`` so a single ``rotate`` advances all of them.
+    the host because reading a device index on every lookup would block on the device queue. The owner advances it,
+    and paired or per-field rings may share one ``idx`` so that a single increment advances all of them.
 
     Parameters
     ----------
@@ -66,7 +66,3 @@ class TensorRingBuffer:
     def set(self, tensor: torch.Tensor) -> None:
         """Write ``tensor`` into the current slot."""
         self.buffer[int(self.idx)] = tensor
-
-    def rotate(self) -> None:
-        """Advance the cursor to the next slot, wrapping around the ring."""
-        self.idx.add_(1).remainder_(self.N)

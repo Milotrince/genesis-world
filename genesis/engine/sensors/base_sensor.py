@@ -910,7 +910,10 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
                 if copy is False:
                     gs.raise_exception("Allocating memory is necessary but 'copy=False'.")
                 hist = ring_leaf.at(self._history_idx[:history_length]).transpose(0, 1)
-                leaf = hist[indices_to_mask(envs_idx, None, elem_sel, boolean_mask=False)]
+                # Two index tensors around the history slice would move their broadcast dimension to the front, ahead of
+                # the history axis, so the environments and the elements are selected one after the other.
+                leaf = hist[indices_to_mask(envs_idx, boolean_mask=False)]
+                leaf = leaf[indices_to_mask(None, None, elem_sel, boolean_mask=False)]
                 if is_scalar:
                     leaf = leaf.reshape((leaf.shape[0], history_length, *shape))
             else:

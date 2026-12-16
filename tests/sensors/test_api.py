@@ -598,6 +598,13 @@ def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
             history_length=HISTORY_LEN,
         )
     )
+    box_far = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(2.0, 0.0, 0.2),
+        ),
+    )
+    box_far.add_sensor(gs.sensors.IMU())
     imu_ref = box.add_sensor(gs.sensors.IMU())
 
     scene.build(n_envs=n_envs)
@@ -633,6 +640,12 @@ def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
             assert_allclose(ig.mag[prev_slice], prev_i.mag[cur_slice], tol=gs.EPS)
         prev_c = cg
         prev_i = ig
+
+    # The IMUs of the box are not contiguous in their array, so the entity read selects both sensors and environments
+    # with index tensors, keeping the history axis ahead of the sensor axis.
+    if n_envs > 0:
+        box_imus = box.read_sensors(envs_idx=[1, 0])[gs.sensors.types.IMU]
+        assert_equal(box_imus.lin_acc[:, :, 0], imu_h.read().lin_acc[[1, 0]])
 
 
 @pytest.mark.required
