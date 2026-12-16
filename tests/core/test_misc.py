@@ -539,6 +539,7 @@ def test_tensor_read_write_mixed_selection():
             (np.array((3, 0, 2)), np.array((3, 0, 2))),
             (torch.tensor((3, 0, 2), device=gs.device), np.array((3, 0, 2))),
             (torch.tensor((True, False, True, True, False)[:size], device=gs.device), np.array((0, 2, 3))),
+            (np.array((True, False, True, True, False)[:size]), np.array((0, 2, 3))),
         )
         for size in tensor_ref.shape
     ]

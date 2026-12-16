@@ -1,4 +1,5 @@
 import importlib
+import math
 import sys
 import textwrap
 from typing import NamedTuple
@@ -710,13 +711,13 @@ def test_read_sensors_bulk_api(show_viewer, n_envs, tol):
     box_a = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.2),
+            pos=(0.0, 0.0, 0.049),
         ),
     )
     box_b = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
-            pos=(0.5, 0.0, 0.2),
+            pos=(0.5, 0.0, 0.049),
         ),
     )
 
@@ -724,7 +725,11 @@ def test_read_sensors_bulk_api(show_viewer, n_envs, tol):
     # camera). IMUs are intentionally interleaved across box_a and box_b to verify that sensor.idx and array storage
     # preserve insertion order without sorting by entity_idx.
     imu_a1 = box_a.add_sensor(gs.sensors.IMU())
-    imu_b = box_b.add_sensor(gs.sensors.IMU())
+    imu_b = box_b.add_sensor(
+        gs.sensors.IMU(
+            acc_bias=(0.1, 0.2, 0.3),
+        )
+    )
     imu_a2 = box_a.add_sensor(gs.sensors.IMU())
     force_a = box_a.add_sensor(gs.sensors.ContactForce())
     force_b = box_b.add_sensor(gs.sensors.ContactForce())
@@ -735,17 +740,63 @@ def test_read_sensors_bulk_api(show_viewer, n_envs, tol):
             res=(32, 32),
         ),
     )
+    # Packed layouts: joint torques flatten every DOF of every sensor into one axis, and taxels pack their probes. Each
+    # type mixes sensors with and without history, so its reads carry a history axis that every sensor fills. The
+    # taxels of box_a are not contiguous, so its read selects them by index along with the history axis. The biases
+    # set the measured readings apart from the ground truth.
+    HISTORY_LEN = 3
+    torque_a = box_a.add_sensor(
+        gs.sensors.JointTorque(
+            dofs_idx_local=gs.indices.Dof.at([0, 1]),
+            history_length=HISTORY_LEN,
+        )
+    )
+    torque_b = box_b.add_sensor(
+        gs.sensors.JointTorque(
+            bias=0.5,
+        )
+    )
+    taxel_a = box_a.add_sensor(
+        gs.sensors.KinematicTaxel(
+            probe_local_pos=((0.02, 0.02, -0.05), (-0.02, 0.0, -0.05)),
+            probe_radius=0.01,
+            history_length=HISTORY_LEN,
+        )
+    )
+    taxel_b = box_b.add_sensor(
+        gs.sensors.KinematicTaxel(
+            probe_local_pos=((0.0, 0.0, -0.05),),
+            probe_radius=0.01,
+        )
+    )
+    taxel_a2 = box_a.add_sensor(
+        gs.sensors.KinematicTaxel(
+            probe_local_pos=((0.0, -0.02, -0.05),),
+            probe_radius=0.01,
+            bias=0.25,
+        )
+    )
 
     all_sensors = [imu_a1, imu_b, imu_a2, force_a, force_b, contact_a, contact_b, static_cam]
+    all_sensors += [torque_a, torque_b, taxel_a, taxel_b, taxel_a2]
     scene.build(n_envs=n_envs)
     # sensor.idx and idx_local stay in insertion order after build (not sorted by entity)
     assert [s.idx for s in all_sensors] == list(range(len(all_sensors)))
     assert [imu.idx_local for imu in (imu_a1, imu_b, imu_a2)] == [0, 1, 2]
     assert scene.sensors == all_sensors
-    scene.step()
+    # Forces differing per environment and per DOF make every environment and every sensor read distinct values
+    force = 0.1 * torch.arange(1, 7, dtype=gs.tc_float, device=gs.device)
+    if n_envs > 0:
+        force = force * torch.arange(1, n_envs + 1, dtype=gs.tc_float, device=gs.device)[:, None]
+    past_readings = []
+    for i_step in range(HISTORY_LEN + 1):
+        box_a.control_dofs_force((i_step + 1) * force)
+        box_b.control_dofs_force(-(i_step + 1) * force)
+        scene.step()
+        past_readings.append((torque_a.read(), taxel_a.read()))
 
-    assert box_a.sensors == [imu_a1, imu_a2, force_a, contact_a]
-    assert box_b.sensors == [imu_b, force_b, contact_b]
+    assert box_a.sensors == [imu_a1, imu_a2, force_a, contact_a, torque_a, taxel_a, taxel_a2]
+    assert box_b.sensors == [imu_b, force_b, contact_b, torque_b, taxel_b]
 
     # Scene-wide read returns every sensor class; per-entity reads exclude classes absent on that entity.
     scene_data = scene.read_sensors()
@@ -756,9 +807,18 @@ def test_read_sensors_bulk_api(show_viewer, n_envs, tol):
         gs.sensors.types.ContactForce,
         gs.sensors.types.Contact,
         gs.sensors.types.RasterizerCameraOptions,
+        gs.sensors.types.JointTorque,
+        gs.sensors.types.KinematicTaxel,
     }
-    assert set(a_data.keys()) == {gs.sensors.types.IMU, gs.sensors.types.ContactForce, gs.sensors.types.Contact}
-    assert set(b_data.keys()) == {gs.sensors.types.IMU, gs.sensors.types.ContactForce, gs.sensors.types.Contact}
+    entity_types = {
+        gs.sensors.types.IMU,
+        gs.sensors.types.ContactForce,
+        gs.sensors.types.Contact,
+        gs.sensors.types.JointTorque,
+        gs.sensors.types.KinematicTaxel,
+    }
+    assert set(a_data.keys()) == entity_types
+    assert set(b_data.keys()) == entity_types
 
     # Storage stays in insertion order: IMU columns are [imu_a1, imu_b, imu_a2], so box_a gathers [0, 2] and box_b
     # slices [1:2]. ContactForce and Contact are contiguous per entity.
@@ -803,15 +863,74 @@ def test_read_sensors_bulk_api(show_viewer, n_envs, tol):
         assert scene_a.untyped_storage().data_ptr() != scene_b.untyped_storage().data_ptr()
         assert scene_a.untyped_storage().data_ptr() != entity_a.untyped_storage().data_ptr()
 
-    # Torch boolean mask selects flagged environments; invalid envs_idx raises.
+    # History slot k holds the reading of k steps ago, on packed layouts too
+    torque_history, taxel_history = torque_a.read(), taxel_a.read()
+    for k in range(HISTORY_LEN):
+        past_torque, past_taxel = past_readings[-1 - k]
+        assert_equal(torque_history[..., k, :], past_torque[..., 0, :])
+        assert_equal(taxel_history.force[..., k, :, :], past_taxel.force[..., 0, :, :])
+    assert (torque_history[..., 0, :] != torque_history[..., 1, :]).all()
+
+    # Every read path returns the reading of each sensor, for every form of environment selection. Within a type, the
+    # sensors follow their idx_local, a sensor without history standing at slot 0 of the history axis of its type. A
+    # packed type lays the elements of each sensor one after the other, keeping the last `elem_ndim` dimensions.
+    types_sensors = {
+        gs.sensors.types.IMU: ((imu_a1, imu_b, imu_a2), None),
+        gs.sensors.types.ContactForce: ((force_a, force_b), None),
+        gs.sensors.types.Contact: ((contact_a, contact_b), None),
+        gs.sensors.types.RasterizerCameraOptions: ((static_cam,), None),
+        gs.sensors.types.JointTorque: ((torque_a, torque_b), 0),
+        gs.sensors.types.KinematicTaxel: ((taxel_a, taxel_b, taxel_a2), 1),
+    }
+    envs_selections = [(None, slice(None))]
     if n_envs > 0:
-        env_mask = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
-        env_mask[-1] = True
-        assert_equal(
-            scene.read_sensors(envs_idx=env_mask)[gs.sensors.types.IMU].lin_acc,
-            scene_data[gs.sensors.types.IMU].lin_acc[-1:],
-        )
-        assert_equal(imu_a1.read(envs_idx=env_mask).lin_acc, imu_a1.read().lin_acc[-1:])
+        envs_selections += [
+            (1, [1]),
+            (-1, [2]),
+            ([2, 0], [2, 0]),
+            (slice(1, 3), [1, 2]),
+            (torch.tensor([2, 0], device=gs.device), [2, 0]),
+            (torch.tensor([True, False, True], device=gs.device), [0, 2]),
+            (np.array([False, True, True]), [1, 2]),
+        ]
+    n_batch_dims = int(n_envs > 0)
+    for is_ground_truth in (False, True):
+        full_readings = {
+            sensor: sensor.read_ground_truth() if is_ground_truth else sensor.read() for sensor in all_sensors
+        }
+        for envs_idx, envs_rows in envs_selections:
+            for owner in (scene, box_a, box_b):
+                data = owner.read_sensors(envs_idx=envs_idx, is_ground_truth=is_ground_truth)
+                for type_tag, (sensors, elem_ndim) in types_sensors.items():
+                    sensors = [sensor for sensor in sensors if owner is scene or sensor.entity is owner]
+                    if not sensors:
+                        assert type_tag not in data
+                        continue
+                    # A camera read drops the environment axis of a scalar 'envs_idx', which the bulk read keeps
+                    if type_tag == gs.sensors.types.RasterizerCameraOptions and isinstance(envs_idx, int):
+                        continue
+                    has_history = any(sensor.options.history_length > 0 for sensor in sensors)
+                    axis = n_batch_dims + has_history
+                    aggregates = data[type_tag] if isinstance(data[type_tag], tuple) else (data[type_tag],)
+                    offset = 0
+                    for sensor in sensors:
+                        reading = sensor.read_ground_truth(envs_idx) if is_ground_truth else sensor.read(envs_idx)
+                        full = full_readings[sensor]
+                        leaves = reading if isinstance(reading, tuple) else (reading,)
+                        full_leaves = full if isinstance(full, tuple) else (full,)
+                        is_sensor_history = sensor.options.history_length > 0
+                        for aggregate, leaf, full_leaf in zip(aggregates, leaves, full_leaves):
+                            assert_equal(leaf, full_leaf[envs_rows] if n_envs > 0 else full_leaf)
+                            shape = leaf.shape[n_batch_dims + is_sensor_history :]
+                            count = 1 if elem_ndim is None else math.prod(shape[: len(shape) - elem_ndim])
+                            segment = aggregate.narrow(axis, offset, count).reshape((*aggregate.shape[:axis], *shape))
+                            if has_history and not is_sensor_history:
+                                segment = segment[(slice(None),) * n_batch_dims + (0,)]
+                            assert_equal(segment, leaf)
+                        offset += count
+
+    # Invalid envs_idx raises
+    if n_envs > 0:
         with pytest.raises(gs.GenesisException, match="out of range"):
             imu_a1.read(envs_idx=n_envs)
         with pytest.raises(gs.GenesisException, match="out of range"):

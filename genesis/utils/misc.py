@@ -854,6 +854,9 @@ def indices_to_mask(
                         )
                         is_torch_ = True
                     elif isinstance(arg, np.ndarray):
+                        # A host mask converts to indices without synchronizing the GPU
+                        if arg.dtype == np.bool_:
+                            arg = arg.nonzero()[0]
                         is_scalar_ = arg.size == 1
                         is_numpy_ = True
                     else:
