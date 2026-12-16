@@ -978,7 +978,7 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         if not self.has_ring_pipeline:
             gs.raise_exception(f"{type(self).__name__} does not support read jitter.")
         resolved = self._resolve_sensors_idx(sensors_idx)
-        jitter_np = np.asarray(jitter, dtype=gs.np_float)
+        jitter_np = tensor_to_array(jitter, dtype=gs.np_float)
         if np.any(jitter_np < 0):
             gs.raise_exception(f"Sensor jitter must be non-negative; got jitter={jitter_np.tolist()}.")
         if np.any(jitter_np >= self._dt + gs.EPS):

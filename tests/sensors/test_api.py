@@ -697,7 +697,7 @@ def test_shared_context(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 3])
-def test_read_sensors_bulk_api(show_viewer, n_envs, tol):
+def test_read_sensors_bulk_api(show_viewer, n_envs):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.5, -1.5, 1.0),
