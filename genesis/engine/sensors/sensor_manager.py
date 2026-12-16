@@ -53,12 +53,13 @@ class SensorManager(BuildableMixin, BatchedMixin):
         sensor_cls = SensorManager._resolve_sensor_cls(type(sensor_options))
         # One array per sensor type, constructed on its first sensor: two types built on the same array class get one
         # array each, and a bulk read keeps one entry per type
+        # A type registers its array only once its first sensor constructs, since an empty array cannot build.
         array = self._arrays.get(sensor_cls)
         if array is None:
             array = sensor_cls._array_cls(self._sim, self)
-            self._arrays[sensor_cls] = array
         with sensor_init_args(self, anchor, array):
             sensor = sensor_cls(sensor_options)
+        self._arrays[sensor_cls] = array
         array.add_sensor(sensor)
         self._sensors.append(sensor)
         return sensor

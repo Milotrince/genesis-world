@@ -190,6 +190,8 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     assert_allclose(imu_noisy.read().mag, 0.0, tol=gs.EPS)  # biased
 
     imu.set_bias(BIAS + 2 * (0.0, 0.0, 0.0))
+    with pytest.raises(gs.GenesisException, match="imperfection values"):
+        imu.set_bias((1.0,) * 10)
     scene.step()
     assert_allclose(imu.read().lin_acc, BIAS, tol=tol)
     assert_allclose(imu.read().mag, MAG_FIELD, tol=tol)

@@ -1211,14 +1211,15 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
             else:
                 # Flat sequence spanning every active float leaf of sensor i_s (e.g. a 9-tuple on IMU).
                 t = torch.as_tensor(value, dtype=active[0][2].dtype, device=gs.device)
+                n_elems = [layout.sensor_counts[i_s] * math.prod(layout.elem_shape) for _, _, layout in active]
+                if sum(n_elems) != t.shape[-1]:
+                    gs.raise_exception(
+                        f"Expected {sum(n_elems)} imperfection values for sensor {i_s}, got {t.shape[-1]}."
+                    )
                 start = 0
-                for _, leaf, layout in active:
-                    n_elem = layout.sensor_counts[i_s] * math.prod(layout.elem_shape)
-                    chunk = t[..., start : start + n_elem]
-                    _write_imperfection_leaf(leaf, layout, i_s, chunk, envs_idx)
+                for (_, leaf, layout), n_elem in zip(active, n_elems):
+                    _write_imperfection_leaf(leaf, layout, i_s, t[..., start : start + n_elem], envs_idx)
                     start += n_elem
-                if start != t.shape[-1]:
-                    gs.raise_exception(f"Expected {start} imperfection values for sensor {i_s}, got {t.shape[-1]}.")
         if record_change:
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
