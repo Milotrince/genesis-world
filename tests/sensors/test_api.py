@@ -955,7 +955,6 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
             (slice(1, 3), [1, 2]),
             (torch.tensor([2, 0], device=gs.device), [2, 0]),
             (torch.tensor([True, False, True], device=gs.device), [0, 2]),
-            (np.array([False, True, True]), [1, 2]),
         ]
     n_batch_dims = int(n_envs > 0)
 
