@@ -620,7 +620,8 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         self._debug_cells_verts: list[torch.Tensor | None] = [None] * self.n_sensors
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
-        super().reset(envs_idx, value=self._voxels_base_T)
+        super().reset(envs_idx)
+        self._fill_caches(envs_idx, self._voxels_base_T)
         if self.link_temps.numel() > 0:
             self.link_temps[indices_to_mask(envs_idx)] = self._base_T_per_link
         self.changelog.add(StateChange.DYNAMICS, envs_idx=envs_idx)

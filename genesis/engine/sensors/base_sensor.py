@@ -796,12 +796,13 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         """Return the sensor indices attached to ``entity_idx`` (``-1`` for static), or ``None``."""
         return self._entity_sensors_idx.get(-1 if entity_idx < 0 else entity_idx)
 
-    def reset(self, envs_idx: IndexType | None = None, value: float | torch.Tensor = 0.0) -> None:
-        """Reset the sensors of the type in the given environments, filling every cache and ring with a value.
-
-        The value broadcasts against the elements of a field, so a per-element tensor gives each element its own.
-        """
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        """Reset the sensors of the type in the given environments, clearing every cache and ring."""
         self._check_envs_idx(envs_idx)
+        self._fill_caches(envs_idx, 0.0)
+
+    def _fill_caches(self, envs_idx: IndexType | None, value: float | torch.Tensor) -> None:
+        """Fill every cache and ring of the given environments with a value, broadcast against the elements."""
         if not self.has_ring_pipeline:
             return
         envs_mask = indices_to_mask(envs_idx)
@@ -1264,8 +1265,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                 self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
                 self.has_any_noise |= _may_be_nonzero(opts.noise)
 
-    def reset(self, envs_idx: IndexType | None = None, value: float | torch.Tensor = 0.0) -> None:
-        super().reset(envs_idx, value)
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        super().reset(envs_idx)
         envs_mask = indices_to_mask(envs_idx)
         for leaf in self._cur_random_walk:
             if leaf is not None:
