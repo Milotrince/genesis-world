@@ -99,6 +99,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     # Reset: exactly base temperature everywhere
     scene.reset()
     assert_allclose(sensor.read_ground_truth(), BASE_TEMP, tol=tol)
+    assert_allclose(sensor.read(), BASE_TEMP, tol=tol)
 
     # Cold box on center
     hot_box.set_pos(FAR_POS)
