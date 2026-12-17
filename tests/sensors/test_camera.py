@@ -163,6 +163,7 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
     rgb_cam0 = data_cam0.rgb.clone()
     data_cam0.rgb.zero_()
     assert_equal(raster_cam0.read().rgb, rgb_cam0)
+    # An integer environment selection keeps the environment axis, as for every other sensor
     if n_envs > 0:
         assert_equal(raster_cam0.read(envs_idx=0).rgb, rgb_cam0[:1])
 

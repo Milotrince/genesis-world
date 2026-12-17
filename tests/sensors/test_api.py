@@ -744,6 +744,9 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         imu.set_bias((1.0,) * 10)
     scene.step()
     assert_allclose(imu.read().lin_acc - imu.read_ground_truth().lin_acc, 0.3, tol=tol)
+    # A device tensor is checked like any other value: a jitter longer than the step is refused
+    with pytest.raises(gs.GenesisException, match="simulation step"):
+        imu.set_jitter(torch.tensor(2.0 * scene.dt, device=gs.device))
 
     # One value per environment for a sensor holding a single element
     probe.set_bias((0.01, 0.02))

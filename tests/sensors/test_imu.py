@@ -97,7 +97,7 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     # update noise and bias for accelerometer, gyroscope and magnetometer
     imu_noisy.set_noise((0.01, 0.01, 0.01, 0.02, 0.02, 0.02, 0.05, 0.05, 0.05))
     imu_noisy.set_bias((0.01, 0.01, 0.01, 0.02, 0.02, 0.02, 0.05, 0.05, 0.05))
-    imu_noisy.set_jitter(torch.tensor(0.001, device=gs.device))
+    imu_noisy.set_jitter(0.001)
 
     for _ in range(10 - DELAY_STEPS):
         scene.step()
