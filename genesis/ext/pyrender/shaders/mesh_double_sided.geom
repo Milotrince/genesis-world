@@ -24,6 +24,8 @@ out vec4 color_multiplier;
 flat in vec4 v_tint[];
 flat out vec4 tint;
 #endif
+flat in int v_env_row[];
+flat out int env_row;
 
 void emit_vertex(int i, bool reversed) {
     gl_Position = gl_in[i].gl_Position;
@@ -51,6 +53,7 @@ void emit_vertex(int i, bool reversed) {
 #ifdef INST_TINT_LOC
     tint = v_tint[i];
 #endif
+    env_row = v_env_row[i];
 
     EmitVertex();
 }
