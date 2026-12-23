@@ -63,8 +63,10 @@ class Rigid(Kinematic["RigidEntity"]):
         Minimum resolution of the SDF grid. Must be at least 16. Default is 32.
     sdf_max_res : int, optional
         Maximum resolution of the SDF grid. Must be >= sdf_min_res. Default is 128.
-    gravity_compensation : float, optional
-        Compensation factor for gravity. 1.0 cancels gravity. Default is 0.
+    gravity_compensation : float or None, optional
+        The fraction of the weight of every link that an upward force at its center of mass cancels. 1.0 cancels
+        gravity. It overrides the per-link compensation the asset states. If None, each link keeps that of the asset,
+        zero where the asset states none. Default is None.
     coup_type : str or None, optional
         Coupling mode for this entity. Only used by the IPC coupler. Requires ``needs_coup=True``.
         If None, auto-selected based on entity type: ``'external_articulation'`` for fixed-base
@@ -105,7 +107,7 @@ class Rigid(Kinematic["RigidEntity"]):
     sdf_cell_size: PositiveFloat = 0.005
     sdf_min_res: Annotated[StrictInt, Field(ge=16)] = 32
     sdf_max_res: Annotated[StrictInt, Field(ge=16)] = 128
-    gravity_compensation: ValidFloat = 0.0
+    gravity_compensation: ValidFloat | None = None
     coup_type: CoupType | None = None
     coup_links: StrArrayType | None = None
     enable_coup_collision: StrictBool = True

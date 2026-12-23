@@ -357,11 +357,13 @@ def kernel_init_dof_fields(
     dofs_vel_limit: qd.types.ndarray(),
     dofs_invweight: qd.types.ndarray(),
     dofs_stiffness: qd.types.ndarray(),
+    dofs_rest_pos: qd.types.ndarray(),
     dofs_damping: qd.types.ndarray(),
     dofs_frictionloss: qd.types.ndarray(),
     dofs_armature: qd.types.ndarray(),
     dofs_act_gain: qd.types.ndarray(),
     dofs_act_bias: qd.types.ndarray(),
+    dofs_ctrl_range: qd.types.ndarray(),
     dofs_force_range: qd.types.ndarray(),
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -387,12 +389,14 @@ def kernel_init_dof_fields(
 
         for i in qd.static(range(2)):
             dyn_info.dofs.limit[I_d][i] = dofs_limit[i_d, i]
+            dyn_info.dofs.ctrl_range[I_d][i] = dofs_ctrl_range[i_d, i]
             dyn_info.dofs.force_range[I_d][i] = dofs_force_range[i_d, i]
 
         dyn_info.dofs.vel_limit[I_d] = dofs_vel_limit[i_d]
         dyn_info.dofs.armature[I_d] = dofs_armature[i_d]
         dyn_info.dofs.invweight[I_d] = dofs_invweight[i_d]
         dyn_info.dofs.stiffness[I_d] = dofs_stiffness[i_d]
+        dyn_info.dofs.rest_pos[I_d] = dofs_rest_pos[i_d]
         dyn_info.dofs.damping[I_d] = dofs_damping[i_d]
         dyn_info.dofs.frictionloss[I_d] = dofs_frictionloss[i_d]
         dyn_info.dofs.act_gain[I_d] = dofs_act_gain[i_d]
@@ -586,10 +590,11 @@ def kernel_init_link_dynamics(
     links_inertial_quat: qd.types.ndarray(),
     links_inertial_i: qd.types.ndarray(),
     links_inertial_mass: qd.types.ndarray(),
+    links_gravity_compensation: qd.types.ndarray(),
     # Quadrants variables
     dyn_info: DynInfo,
 ):
-    """Write each simulated link's inertial frame, inertia, mass and inverse weight."""
+    """Write each simulated link's inertial frame, inertia, mass, gravity compensation and inverse weight."""
     for I_l in qd.grouped(dyn_info.links.invweight):
         i_l = I_l[0]
 
@@ -603,6 +608,7 @@ def kernel_init_link_dynamics(
             dyn_info.links.inertial_pos[I_l][i] = links_inertial_pos[i_l, i]
 
         dyn_info.links.inertial_mass[I_l] = links_inertial_mass[i_l]
+        dyn_info.links.gravity_compensation[I_l] = links_gravity_compensation[i_l]
         for i, j in qd.static(qd.ndrange(3, 3)):
             dyn_info.links.inertial_i[I_l][i, j] = links_inertial_i[i_l, i, j]
 
@@ -613,6 +619,7 @@ def kernel_update_heterogeneous_link_info(
     geom_start: qd.types.ndarray(),
     geom_end: qd.types.ndarray(),
     inertial_mass: qd.types.ndarray(),
+    gravity_compensation: qd.types.ndarray(),
     inertial_pos: qd.types.ndarray(),
     inertial_quat: qd.types.ndarray(),
     inertial_i: qd.types.ndarray(),
@@ -628,6 +635,7 @@ def kernel_update_heterogeneous_link_info(
         dyn_info.links.geom_start[i_l, i_b] = geom_start[i_b]
         dyn_info.links.geom_end[i_l, i_b] = geom_end[i_b]
         dyn_info.links.inertial_mass[i_l, i_b] = inertial_mass[i_b]
+        dyn_info.links.gravity_compensation[i_l, i_b] = gravity_compensation[i_b]
 
         for i in qd.static(range(3)):
             dyn_info.links.inertial_pos[i_l, i_b][i] = inertial_pos[i_b, i]
@@ -646,6 +654,7 @@ def kernel_init_joint_fields(
     joints_dof_end: qd.types.ndarray(),
     joints_type: qd.types.ndarray(),
     joints_sol_params: qd.types.ndarray(),
+    joints_limit_margin: qd.types.ndarray(),
     joints_pos: qd.types.ndarray(),
     dyn_info: DynInfo,
     rigid_config: qd.template(),
@@ -664,6 +673,7 @@ def kernel_init_joint_fields(
         dyn_info.joints.q_start[I_j] = joints_q_start[i_j]
         dyn_info.joints.dof_start[I_j] = joints_dof_start[i_j]
         dyn_info.joints.dof_end[I_j] = joints_dof_end[i_j]
+        dyn_info.joints.limit_margin[I_j] = joints_limit_margin[i_j]
 
         for i in qd.static(range(7)):
             dyn_info.joints.sol_params[I_j][i] = joints_sol_params[i_j, i]
@@ -734,6 +744,9 @@ def kernel_init_geom_fields(
     geoms_friction: qd.types.ndarray(),
     geoms_friction_torsional: qd.types.ndarray(),
     geoms_friction_rolling: qd.types.ndarray(),
+    geoms_is_frictionless: qd.types.ndarray(),
+    geoms_priority: qd.types.ndarray(),
+    geoms_solmix: qd.types.ndarray(),
     geoms_sol_params: qd.types.ndarray(element_dim=1),
     geoms_data: qd.types.ndarray(element_dim=1),
     geoms_is_convex: qd.types.ndarray(),
@@ -777,6 +790,9 @@ def kernel_init_geom_fields(
         dyn_info.geoms.friction[i_g] = geoms_friction[i_g]
         dyn_info.geoms.friction_torsional[i_g] = geoms_friction_torsional[i_g]
         dyn_info.geoms.friction_rolling[i_g] = geoms_friction_rolling[i_g]
+        dyn_info.geoms.is_frictionless[i_g] = geoms_is_frictionless[i_g]
+        dyn_info.geoms.priority[i_g] = geoms_priority[i_g]
+        dyn_info.geoms.solmix[i_g] = geoms_solmix[i_g]
 
         dyn_info.geoms.is_convex[i_g] = geoms_is_convex[i_g]
         dyn_info.geoms.needs_coup[i_g] = geoms_needs_coup[i_g]
@@ -832,7 +848,6 @@ def kernel_init_entity_fields(
     entities_link_end: qd.types.ndarray(),
     entities_geom_start: qd.types.ndarray(),
     entities_geom_end: qd.types.ndarray(),
-    entities_gravity_compensation: qd.types.ndarray(),
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_config: qd.template(),
@@ -850,8 +865,6 @@ def kernel_init_entity_fields(
 
         dyn_info.entities.geom_start[i_e] = entities_geom_start[i_e]
         dyn_info.entities.geom_end[i_e] = entities_geom_end[i_e]
-
-        dyn_info.entities.gravity_compensation[i_e] = entities_gravity_compensation[i_e]
 
     if qd.static(rigid_config.use_hibernation):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))

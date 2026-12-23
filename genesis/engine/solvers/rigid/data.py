@@ -192,6 +192,9 @@ class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, ENVS)):
     """The model parameters of each dof of the rigid solver, per environment where the options batch them."""
 
     stiffness: qd.Tensor = field(float)
+    # The position at which the spring of the dof is at rest, measured from the neutral configuration as in 'dofs.pos'.
+    # A spherical joint is at rest in its neutral orientation and reads none.
+    rest_pos: qd.Tensor = field(float)
     invweight: qd.Tensor = field(float)
     armature: qd.Tensor = field(float)
     damping: qd.Tensor = field(float)
@@ -202,6 +205,8 @@ class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, ENVS)):
     vel_limit: qd.Tensor = field(float)
     act_gain: qd.Tensor = field(float)
     act_bias: qd.Tensor = field((float, 3))
+    # The bounds a position target is clamped to before the gain applies, in the unit of the target
+    ctrl_range: qd.Tensor = field((float, 2))
     force_range: qd.Tensor = field((float, 2))
     dof_length: qd.Tensor = field(float)
 
@@ -268,6 +273,8 @@ class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, ENVS)):
     inertial_quat: qd.Tensor = field((float, 4))
     inertial_i: qd.Tensor = field((float, (3, 3)))
     inertial_mass: qd.Tensor = field(float)
+    # The fraction of the weight of the link that an upward force at its center of mass cancels
+    gravity_compensation: qd.Tensor = field(float)
     entity_idx: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     # The geoms of each link, which heterogeneous environments vary
     geom_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -345,6 +352,8 @@ class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, ENVS)):
 
     type: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     sol_params: qd.Tensor = field((float, 7))
+    # The distance to a limit below which it applies, the constraint holding the joint that far from the limit
+    limit_margin: qd.Tensor = field(float)
     q_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     dof_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     dof_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -370,6 +379,10 @@ class GeomsInfo(Data, kind=DataKind.INFO, shape=(GEOMS,)):
     friction: qd.Tensor = field(float)
     friction_torsional: qd.Tensor = field(float)
     friction_rolling: qd.Tensor = field(float)
+    # How the contact parameters of two geoms combine (see func_set_contact)
+    is_frictionless: qd.Tensor = field(bool)
+    priority: qd.Tensor = field(int)
+    solmix: qd.Tensor = field(float)
     sol_params: qd.Tensor = field((float, 7))
     vert_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     vert_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -448,7 +461,7 @@ class EqualitiesInfo(Data, kind=DataKind.INFO, shape=(EQUALITIES, ENVS)):
 
 
 class EntitiesInfo(Data, kind=DataKind.INFO, shape=(ENTITIES,)):
-    """The model parameters of each entity of the rigid solver: dof, link and geom ranges and gravity compensation."""
+    """The model parameters of each entity of the rigid solver: dof, link and geom ranges."""
 
     dof_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     dof_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -457,7 +470,6 @@ class EntitiesInfo(Data, kind=DataKind.INFO, shape=(ENTITIES,)):
     link_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     geom_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     geom_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
-    gravity_compensation: qd.Tensor = field(float)
 
 
 class FixedRootsState(Data, kind=DataKind.STATE, shape=(FIXED_ROOTS, ENVS)):

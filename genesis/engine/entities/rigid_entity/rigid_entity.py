@@ -2450,6 +2450,9 @@ class RigidEntity(KinematicEntity):
         """
         Set the entity's dofs' positional gains for the PD controller.
 
+        The position targets become joint positions, so any range the asset states for the targets of its own actuators
+        no longer applies to these dofs.
+
         Parameters
         ----------
         kp : array_like
@@ -2693,6 +2696,9 @@ class RigidEntity(KinematicEntity):
         """
         Set the position controller's target position for the entity's dofs. The controller is a proportional term
         plus a velocity damping term (virtual friction).
+
+        An actuator loaded from an MJCF file clamps its target to its control range. Setting the gains of the dof
+        ('set_dofs_kp', 'set_dofs_act_gain', 'set_dofs_act_bias') lifts that range, since it redefines the target.
 
         Parameters
         ----------
@@ -3471,7 +3477,8 @@ class RigidEntity(KinematicEntity):
 
     @property
     def gravity_compensation(self):
-        """Apply a force to compensate gravity. A value of 1 will make a zero-gravity behavior. Default to 0"""
+        """The fraction of the weight that the material of the entity cancels on every link, 1 giving a zero-gravity
+        behavior. It is None where each link keeps the compensation its asset states."""
         return self.material.gravity_compensation
 
     @property

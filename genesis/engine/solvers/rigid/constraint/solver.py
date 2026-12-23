@@ -1519,7 +1519,7 @@ def kernel_add_inequality_constraints(
 
 @qd.func
 def _func_joint_limit_gap(i_j: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
-    """Return the dof of a joint and its distances to the lower and upper limits, positive within them.
+    """Return the dof of a joint and its distances to the lower and upper limits past its margin, positive within them.
 
     A joint other than revolute or prismatic is reported within its limits.
     """
@@ -1530,8 +1530,9 @@ def _func_joint_limit_gap(i_j: int, i_b: int, dyn_info: DynInfo, rigid_info: Rig
     if dyn_info.joints.type[I_j] == gs.JOINT_TYPE.REVOLUTE or dyn_info.joints.type[I_j] == gs.JOINT_TYPE.PRISMATIC:
         i_q = dyn_info.joints.q_start[I_j]
         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-        pos_delta_min = rigid_info.qpos[i_q, i_b] - dyn_info.dofs.limit[I_d][0]
-        pos_delta_max = dyn_info.dofs.limit[I_d][1] - rigid_info.qpos[i_q, i_b]
+        limit_margin = dyn_info.joints.limit_margin[I_j]
+        pos_delta_min = rigid_info.qpos[i_q, i_b] - dyn_info.dofs.limit[I_d][0] - limit_margin
+        pos_delta_max = dyn_info.dofs.limit[I_d][1] - rigid_info.qpos[i_q, i_b] - limit_margin
     return i_d, pos_delta_min, pos_delta_max
 
 

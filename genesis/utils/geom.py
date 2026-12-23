@@ -827,6 +827,22 @@ def func_joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vect
 
 
 @qd.func
+def func_sol_stiffness_damping(params):
+    """Return the stiffness and the damping of the reference acceleration of a constraint.
+
+    The first two solver parameters are a time constant and a damping ratio, or, when negative, the opposite of a
+    stiffness and of a damping stated directly.
+    """
+    timeconst, dampratio, dmin, dmax, width, mid, power = params
+    stiffness = -timeconst / dmax**2
+    damping = -dampratio / dmax
+    if timeconst > 0.0:
+        stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+        damping = 2.0 / (dmax * timeconst)
+    return stiffness, damping
+
+
+@qd.func
 def func_imp_aref(params, neg_penetration, vel, pos):
     timeconst, dampratio, dmin, dmax, width, mid, power = params
 
@@ -839,8 +855,7 @@ def func_imp_aref(params, neg_penetration, vel, pos):
     imp = qd.math.clamp(imp, dmin, dmax)
     imp = dmax if imp_x > 1.0 else imp
 
-    damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+    stiffness, damping = func_sol_stiffness_damping(params)
 
     aref = -damping * vel - stiffness * imp * pos
 
@@ -868,8 +883,7 @@ def func_imp_aref_grad(params, neg_penetration):
     imp = qd.math.clamp(imp_raw, dmin, dmax)
     imp = dmax if imp_x > 1.0 else imp
 
-    damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+    stiffness, damping = func_sol_stiffness_damping(params)
 
     d_imp_y_d_x = power * imp_a_coef * imp_x ** (power - 1.0)
     if imp_x >= mid:
@@ -2158,7 +2172,7 @@ def euler_to_R(euler_xyz):
 
 
 @nb.jit(nopython=True, cache=True)
-def quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
+def _np_quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
     """Compute the angle-axis representation of a single or a batch of quaternions (qw, qx, qy, qz).
 
     :param quat: N-dimensional array whose last dimension gathers the 4 quaternion coordinates (qw, qx, qy, qz).
@@ -2195,6 +2209,38 @@ def quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarra
     if out is None:
         return out_
     return None
+
+
+def _tc_quat_to_rotvec(quat: torch.Tensor) -> torch.Tensor:
+    q_w, q_vec = quat[..., :1], quat[..., 1:]
+
+    # Same two branches as '_np_quat_to_rotvec'
+    s_sq = torch.sum(torch.square(q_vec), dim=-1, keepdim=True)
+    w_sq = torch.square(q_w)
+    is_series = s_sq < 1e-2 * w_sq
+    ratio_sq = torch.where(is_series, s_sq, 0.0) / torch.where(is_series, w_sq, 1.0)
+    inv_sinc_series = torch.zeros_like(ratio_sq)
+    for coef in [(-1) ** n / (2 * n + 1) for n in range(7, -1, -1)]:
+        inv_sinc_series = inv_sinc_series * ratio_sq + coef
+    w_abs = torch.abs(q_w)
+    s = torch.sqrt(torch.where(is_series, 1.0, s_sq))
+    inv_sinc = torch.where(
+        is_series, 2.0 / torch.where(is_series, w_abs, 1.0) * inv_sinc_series, 2.0 * torch.atan2(s, w_abs) / s
+    )
+    return torch.where(q_w < 0.0, -1.0, 1.0) * inv_sinc * q_vec
+
+
+def quat_to_rotvec(quat, *, out=None):
+    if all(isinstance(e, torch.Tensor) for e in (quat, out) if e is not None):
+        rotvec = _tc_quat_to_rotvec(quat)
+        if out is None:
+            return rotvec
+        assert out.shape == rotvec.shape
+        return out.copy_(rotvec)
+    elif all(isinstance(e, np.ndarray) for e in (quat, out) if e is not None):
+        return _np_quat_to_rotvec(quat, out=out)
+    else:
+        gs.raise_exception(f"the input must be either torch.Tensor or np.ndarray. got: {type(quat)=}")
 
 
 @nb.jit(nopython=True, cache=True)
@@ -2290,7 +2336,7 @@ def R_to_rotvec(R: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
     # The quaternion path (Shepperd + arctan2) is preferred over direct Rodrigues formula theta from arccos of trace)
     # because the latter is catastrophically imprecise for near-identity rotations in float32 (the trace is ~3.0 and
     # arccos amplifies rounding).
-    return quat_to_rotvec(_np_R_to_quat(R), out=out)
+    return _np_quat_to_rotvec(_np_R_to_quat(R), out=out)
 
 
 @nb.jit(nopython=True, cache=True)
@@ -2576,6 +2622,9 @@ def default_solver_params():
     ``dampratio`` yields a stiffer spring (more elastic bounce), while larger values yield a softer, more compliant
     contact. Setting ``dampratio`` to zero is forbidden as it removes the elastic restoring force entirely. Use a
     small positive value (e.g. ``0.01``) with a large ``timeconst`` (e.g. ``1.0``) for nearly undamped elastic contact.
+
+    A negative ``timeconst`` and a negative ``dampratio`` state the stiffness and the damping themselves, with
+    ``k = -timeconst / dmax**2`` and ``b = -dampratio / dmax``. Both take the same form.
 
     The impedance parameters ``(dmin, dmax, width, mid, power)`` control the depth-dependent constraint rigidity.
 

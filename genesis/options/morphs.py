@@ -1023,6 +1023,18 @@ class MJCF(FileMorph):
 
     Note
     ----
+    An actuator with a position or velocity feedback is driven through `control_dofs_position`, whose target is the
+    control of the actuator, clamped to its control range. A target is relative to the initial position of the joint.
+    An actuator driving a tendon that spans several joints is approximated by one actuator per joint, which assumes that
+    these joints move together. Loading warns about the features of the model that the simulation ignores.
+
+    Note
+    ----
+    The contact priority of a geom applies to its contacts with every entity of the scene. A geom of higher priority
+    imposes its own friction and contact parameters, so the friction set on what it touches has no effect.
+
+    Note
+    ----
     Collision filters defined in MJCF are considered "local", i.e. they only apply to collision pairs for which both
     geometries along to that specific entity. This means that there is no way to filter out collision pairs between
     primitive and MJCF entity at the moment.

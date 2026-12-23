@@ -213,15 +213,15 @@ def _sanitize_sol_params(
     sol_params, min_timeconst: float, default_timeconst: float | None = None, *, floor_timeconst: bool = True
 ):
     timeconst, dampratio, dmin, dmax, width, mid, power = sol_params.reshape((-1, 7)).T
-    direct_mask = timeconst < 0.0
-    if direct_mask.any():
-        gs.logger.warning(
-            "Constraint solver `timeconst` is negative, which parameterizes the constraint by its stiffness and its "
-            "damping directly. Genesis does not support it for now, so the default time constant is used instead."
+    # A negative time constant and damping ratio state a stiffness and a damping (see 'gu.func_sol_stiffness_damping'),
+    # which take neither the default time constant nor its floor
+    is_timeconst = timeconst >= 0.0
+    if (dampratio[~is_timeconst] > 0.0).any():
+        gs.raise_exception(
+            "Constraint solver `timeconst` and `dampratio` must be both positive (time constant and damping ratio) or "
+            "both negative (stiffness and damping)."
         )
-        timeconst[direct_mask] = 0.0
-        dampratio[direct_mask] = gu.default_solver_params()[1]
-    if (timeconst < gs.EPS).any() and default_timeconst is not None:
+    if (is_timeconst & (timeconst < gs.EPS)).any() and default_timeconst is not None:
         gs.logger.debug(
             f"Constraint solver time constant not specified. Using default value (`{default_timeconst:0.6g}`)."
         )
@@ -236,10 +236,10 @@ def _sanitize_sol_params(
     # the floor to handle. The floor itself may be deferred, which contact assembly does so that it applies to the
     # mixed value of the two geoms rather than to each of them.
     if default_timeconst is not None:
-        timeconst[timeconst < gs.EPS] = default_timeconst
+        timeconst[is_timeconst & (timeconst < gs.EPS)] = default_timeconst
     if floor_timeconst:
-        timeconst[:] = timeconst.clip(min_timeconst)
-    if (dampratio < gs.EPS).any():
+        timeconst[is_timeconst] = timeconst[is_timeconst].clip(min_timeconst)
+    if (dampratio[is_timeconst] < gs.EPS).any():
         gs.raise_exception(
             "Constraint solver `dampratio` must be strictly positive. Despite its name, it controls spring stiffness, "
             "not damping. See `genesis.utils.geom.default_solver_params` for details."
@@ -1375,6 +1375,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # Build per-env inertial arrays from the description of the link in each variant, its own coming first
             variants_desc = [link.desc, *(variant.links[link.idx_local] for variant in link.entity.desc.variants[1:])]
             inertial_mass = np.array([variants_desc[v].mass for v in variant_idx], dtype=gs.np_float)
+            gravity_compensation = np.array(
+                [variants_desc[v].gravity_compensation for v in variant_idx], dtype=gs.np_float
+            )
             inertial_pos = np.array([variants_desc[v].inertial_pos for v in variant_idx], dtype=gs.np_float)
             inertial_quat = np.array([variants_desc[v].inertial_quat for v in variant_idx], dtype=gs.np_float)
             inertial_i = np.array([variants_desc[v].inertia for v in variant_idx], dtype=gs.np_float)
@@ -1386,6 +1389,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 geom_starts,
                 geom_ends,
                 inertial_mass,
+                gravity_compensation,
                 inertial_pos,
                 inertial_quat,
                 inertial_i,
@@ -1410,6 +1414,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 np.array([link.desc.inertial_quat for link in links], dtype=gs.np_float),
                 np.array([link.desc.inertia for link in links], dtype=gs.np_float),
                 np.array([link.desc.mass for link in links], dtype=gs.np_float),
+                np.array([link.desc.gravity_compensation for link in links], dtype=gs.np_float),
                 self.dyn_info,
             )
 
@@ -1495,6 +1500,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 np.array([geom.desc.friction for geom in geoms], dtype=gs.np_float),
                 np.array([geom.desc.friction_torsional for geom in geoms], dtype=gs.np_float),
                 np.array([geom.desc.friction_rolling for geom in geoms], dtype=gs.np_float),
+                np.array([geom.desc.is_frictionless for geom in geoms], dtype=gs.np_bool),
+                np.array([geom.desc.priority for geom in geoms], dtype=gs.np_int),
+                np.array([geom.desc.solmix for geom in geoms], dtype=gs.np_float),
                 geoms_sol_params,
                 np.array([geom.data for geom in geoms], dtype=gs.np_float),
                 np.array([geom.is_convex for geom in geoms], dtype=gs.np_bool),
@@ -1521,7 +1529,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 np.array([entity.link_end for entity in entities], dtype=gs.np_int),
                 np.array([entity.geom_start for entity in entities], dtype=gs.np_int),
                 np.array([entity.geom_end for entity in entities], dtype=gs.np_int),
-                np.array([entity.gravity_compensation for entity in entities], dtype=gs.np_float),
                 self.dyn_state,
                 self.dyn_info,
                 self.rigid_config,
@@ -2598,6 +2605,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 n_values = len(tensor_list)
                 for j, mask_j in enumerate(((*mask, ..., j) for j in range(n_values)) if n_values > 1 else (mask,)):
                     assign_indexed_tensor(data, mask_j, tensor_list[j])
+            if name in ("kp", "act_gain", "act_bias"):
+                # The control range is stated in the unit of the target, which the gain and the position feedback define
+                ctrl_range = qd_to_torch(self.dyn_info.dofs.ctrl_range, transpose=True, copy=False)
+                assign_indexed_tensor(ctrl_range, (*mask, ..., 0), -torch.inf)
+                assign_indexed_tensor(ctrl_range, (*mask, ..., 1), torch.inf)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -3271,8 +3283,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         Gravity contributes ``-sum_i(m_i * g^T * p_i)`` over the links free to move, where ``p_i`` is the center of
         mass (COM) position of link *i*. A link fixed to the world is left out, as it is of the mass of an entity: its
         potential is a constant of the scene. Joint springs contribute ``0.5 * sum_d(stiffness_d * (q_d - q0_d)^2)``,
-        the elastic energy stored by holding each DOF away from its neutral position. Both are state functions, so
-        their sum with the kinetic energy is conserved by a passive, frictionless, contact-free model.
+        the elastic energy stored by holding each DOF away from the rest position of its spring. Both are state
+        functions, so their sum with the kinetic energy is conserved by a passive, frictionless, contact-free model.
 
         Contacts contribute nothing: they are resolved by the constraint solver, which stabilizes a penetration
         rather than storing it as an elastic potential.
@@ -3304,11 +3316,22 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         g_dot_p = torch.sum(gravity.unsqueeze(-2) * links_pos, dim=-1)  # (..., n_links)
         potential_energy = -torch.sum(links_mass * g_dot_p, dim=-1)
 
-        # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
-        # energy integrates directly against it whatever the neutral configuration.
-        dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
-        stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos**2, dim=-1)
+        # The displacement that the spring force is proportional to (see func_torque_and_passive_force)
+        dofs_envs_idx = envs_idx if self._options.batch_dofs_info else None
+        dofs_rest_pos = qd_to_torch(self.dyn_info.dofs.rest_pos, dofs_envs_idx, transpose=True)
+        dofs_displacement = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, transpose=True) - dofs_rest_pos
+        spherical_joints = [joint for joint in self.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+        if spherical_joints:
+            joints_q_idx = np.array([range(joint.q_start, joint.q_end) for joint in spherical_joints])
+            joints_dof_idx = np.array([range(joint.dof_start, joint.dof_end) for joint in spherical_joints])
+            joints_quat = qd_to_torch(self.qpos, envs_idx, transpose=True)[:, joints_q_idx]
+            joints_quat0 = qd_to_torch(self.qpos0, envs_idx, transpose=True)[:, joints_q_idx]
+            quat_delta = gu.transform_quat_by_quat(joints_quat, gu.inv_quat(joints_quat0))
+            dofs_displacement[:, joints_dof_idx] = gu.quat_to_rotvec(quat_delta)
+        if dofs_idx is not None:
+            dofs_displacement = dofs_displacement[(slice(None), *indices_to_mask(dofs_idx))]
+        stiffness = self.get_dofs_stiffness(dofs_idx, dofs_envs_idx)
+        spring_energy = 0.5 * torch.sum(stiffness * dofs_displacement**2, dim=-1)
         if self.n_envs == 0:
             spring_energy = spring_energy[0]
 
@@ -3388,6 +3411,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if gs.use_zerocopy:
             field = qd_to_torch(field, copy=False)
             assign_indexed_tensor(field, indices_to_mask(geoms_idx), values)
+            if name == "friction":
+                # A coefficient set by the user applies to the contacts between frictionless geoms too
+                is_frictionless = qd_to_torch(self.dyn_info.geoms.is_frictionless, copy=False)
+                assign_indexed_tensor(is_frictionless, indices_to_mask(geoms_idx), False)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -3396,6 +3423,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             values, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, is_batched=False, skip_allocation=True
         )
         kernel_set_info(geoms_idx, values, field)
+        if name == "friction":
+            is_frictionless = torch.zeros(geoms_idx.shape, dtype=gs.tc_bool, device=gs.device)
+            kernel_set_info(geoms_idx, is_frictionless, self.dyn_info.geoms.is_frictionless)
 
     def set_geoms_friction(self, friction, geoms_idx=None):
         """Set the sliding friction coefficient of the given geoms."""

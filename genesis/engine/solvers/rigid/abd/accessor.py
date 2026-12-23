@@ -450,11 +450,13 @@ def kernel_set_dofs_kp(
             dyn_info.dofs.act_gain[dofs_idx[i_d_], envs_idx[i_b_]] = kp[i_b_, i_d_]
             dyn_info.dofs.act_bias[dofs_idx[i_d_], envs_idx[i_b_]][0] = 0.0
             dyn_info.dofs.act_bias[dofs_idx[i_d_], envs_idx[i_b_]][1] = -kp[i_b_, i_d_]
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_], envs_idx[i_b_]] = qd.Vector([-qd.math.inf, qd.math.inf])
     else:
         for i_d_ in range(dofs_idx.shape[0]):
             dyn_info.dofs.act_gain[dofs_idx[i_d_]] = kp[i_d_]
             dyn_info.dofs.act_bias[dofs_idx[i_d_]][0] = 0.0
             dyn_info.dofs.act_bias[dofs_idx[i_d_]][1] = -kp[i_d_]
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_]] = qd.Vector([-qd.math.inf, qd.math.inf])
 
 
 @qd.kernel(fastcache=True)
@@ -486,9 +488,11 @@ def kernel_set_dofs_act_gain(
     if qd.static(rigid_config.batch_dofs_info):
         for i_d_, i_b_ in qd.ndrange(dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.dofs.act_gain))):
             dyn_info.dofs.act_gain[dofs_idx[i_d_], envs_idx[i_b_]] = act_gain[i_b_, i_d_]
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_], envs_idx[i_b_]] = qd.Vector([-qd.math.inf, qd.math.inf])
     else:
         for i_d_ in range(dofs_idx.shape[0]):
             dyn_info.dofs.act_gain[dofs_idx[i_d_]] = act_gain[i_d_]
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_]] = qd.Vector([-qd.math.inf, qd.math.inf])
 
 
 @qd.kernel(fastcache=True)
@@ -507,11 +511,13 @@ def kernel_set_dofs_act_bias(
             dyn_info.dofs.act_bias[dofs_idx[i_d_], envs_idx[i_b_]][0] = bias0[i_b_, i_d_]
             dyn_info.dofs.act_bias[dofs_idx[i_d_], envs_idx[i_b_]][1] = bias1[i_b_, i_d_]
             dyn_info.dofs.act_bias[dofs_idx[i_d_], envs_idx[i_b_]][2] = bias2[i_b_, i_d_]
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_], envs_idx[i_b_]] = qd.Vector([-qd.math.inf, qd.math.inf])
     else:
         for i_d_ in range(dofs_idx.shape[0]):
             dyn_info.dofs.act_bias[dofs_idx[i_d_]][0] = bias0[i_d_]
             dyn_info.dofs.act_bias[dofs_idx[i_d_]][1] = bias1[i_d_]
             dyn_info.dofs.act_bias[dofs_idx[i_d_]][2] = bias2[i_d_]
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_]] = qd.Vector([-qd.math.inf, qd.math.inf])
 
 
 @qd.kernel(fastcache=True)

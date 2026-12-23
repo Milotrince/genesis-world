@@ -375,8 +375,9 @@ def kernel_manual_add_joint_limit_constraints_bw(
                     i_d = dyn_info.joints.dof_start[I_j]
                     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
 
-                    pos_delta_min = rigid_info.qpos[i_q, i_b] - dyn_info.dofs.limit[I_d][0]
-                    pos_delta_max = dyn_info.dofs.limit[I_d][1] - rigid_info.qpos[i_q, i_b]
+                    limit_margin = dyn_info.joints.limit_margin[I_j]
+                    pos_delta_min = rigid_info.qpos[i_q, i_b] - dyn_info.dofs.limit[I_d][0] - limit_margin
+                    pos_delta_max = dyn_info.dofs.limit[I_d][1] - rigid_info.qpos[i_q, i_b] - limit_margin
                     pos_delta = qd.min(pos_delta_min, pos_delta_max)
 
                     if pos_delta < 0:
@@ -685,10 +686,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
                         i_row = i_row_next
                         i_row_next = i_row_next + 1
 
-                        sol_params = dyn_info.joints.sol_params[I_j]
-                        timeconst = sol_params[0]
-                        dmax = sol_params[3]
-                        damping = 2.0 / (dmax * timeconst)
+                        _stiffness, damping = gu.func_sol_stiffness_damping(dyn_info.joints.sol_params[I_j])
 
                         aref_grad = constraint_state.aref_grad[i_row, i_b]
                         # jac = 1.0 constant => dL/d_vel = dL/d_jac_qvel.

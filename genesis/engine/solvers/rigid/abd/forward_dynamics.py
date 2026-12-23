@@ -139,18 +139,20 @@ def func_crb_initialize(i_l: int, i_b: int, dyn_state: DynState, rigid_info: Rig
 
 @qd.func
 def func_link_force_initialize(
-    i_l: int, i_b: int, dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()
+    i_l: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Compute the force of one link alone, from its inertia, velocity and bias acceleration plus the forces applied."""
     is_awake = True
     if qd.static(rigid_config.use_hibernation):
         is_awake = not dyn_state.links.is_hibernated[i_l, i_b]
     if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        gravity_compensated = rigid_info.gravity[i_b] * dyn_info.links.gravity_compensation[I_l]
         f1_ang, f1_vel = gu.inertial_mul(
             dyn_state.links.cinr_pos[i_l, i_b],
             dyn_state.links.cinr_inertial[i_l, i_b],
             dyn_state.links.cinr_mass[i_l, i_b],
-            dyn_state.links.cdd_vel[i_l, i_b],
+            dyn_state.links.cdd_vel[i_l, i_b] + gravity_compensated,
             dyn_state.links.cdd_ang[i_l, i_b],
         )
         f2_ang, f2_vel = gu.inertial_mul(
@@ -391,7 +393,7 @@ def func_compute_mass_matrix_and_link_force(
     qd.loop_config(name="crb_initialize", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
         func_crb_initialize(i_l, i_b, dyn_state, rigid_info, rigid_config)
-        func_link_force_initialize(i_l, i_b, dyn_state, rigid_info, rigid_config)
+        func_link_force_initialize(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
 
     # The level sweep syncs the lanes of a block, which autodiff cannot reverse, so its reverse goes through the walk of
     # one thread per root (see kernel_forward_dynamics_without_qacc)
@@ -1696,8 +1698,10 @@ def func_torque_and_passive_force(
                 ):
                     # Unified formula for GENERAL and POSITION modes, factored for float32 stability.
                     # For PD (act_gain == -act_bias[1], act_bias[0] == 0), the residual terms vanish.
+                    ctrl_range = dyn_info.dofs.ctrl_range[I_d]
+                    ctrl_pos = qd.math.clamp(dyn_state.dofs.ctrl_pos[i_d, i_b], ctrl_range[0], ctrl_range[1])
                     force = (
-                        dyn_info.dofs.act_gain[I_d] * (dyn_state.dofs.ctrl_pos[i_d, i_b] - dyn_state.dofs.pos[i_d, i_b])
+                        dyn_info.dofs.act_gain[I_d] * (ctrl_pos - dyn_state.dofs.pos[i_d, i_b])
                         + dyn_info.dofs.act_bias[I_d][0]
                         + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1]) * dyn_state.dofs.pos[i_d, i_b]
                         + dyn_info.dofs.act_bias[I_d][2]
@@ -1782,23 +1786,30 @@ def func_torque_and_passive_force(
         if is_awake:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
-            if dyn_info.links.n_dofs[I_l] > 0:
-                i_j = dyn_info.links.joint_start[I_l]
+            for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
                 I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
                 joint_type = dyn_info.joints.type[I_j]
+                i_d_start = dyn_info.joints.dof_start[I_j]
 
-                if joint_type != gs.JOINT_TYPE.FREE and joint_type != gs.JOINT_TYPE.FIXED:
-                    i_d_start = dyn_info.links.dof_start[I_l]
-                    i_d_end = dyn_info.links.dof_end[I_l]
-
-                    for i_d_ in range(i_d_end - i_d_start):
-                        I_d = [i_d_start + i_d_, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start + i_d_
-                        # dofs.pos = qpos - qpos0 pulls the joint toward qpos0, where qpos would pull it toward 0
+                if joint_type == gs.JOINT_TYPE.REVOLUTE or joint_type == gs.JOINT_TYPE.PRISMATIC:
+                    I_d = [i_d_start, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start
+                    # dofs.pos = qpos - qpos0 pulls the joint toward its rest position, where qpos would be off by qpos0
+                    displacement = dyn_state.dofs.pos[i_d_start, i_b] - dyn_info.dofs.rest_pos[I_d]
+                    func_add_safe_backward(
+                        [i_d_start, i_b], -displacement * dyn_info.dofs.stiffness[I_d], dyn_state.dofs.qf_passive, BW
+                    )
+                elif joint_type == gs.JOINT_TYPE.SPHERICAL:
+                    # The dofs are the angular velocity in the link frame, so the conjugate displacement is the rotation
+                    # vector from the neutral orientation in that same frame, where dofs.pos holds Euler angles.
+                    i_q = dyn_info.joints.q_start[I_j]
+                    quat = qd.Vector([rigid_info.qpos[i_q + i, i_b] for i in range(4)], dt=gs.qd_float)
+                    quat0 = qd.Vector([rigid_info.qpos0[i_q + i, i_b] for i in range(4)], dt=gs.qd_float)
+                    rotvec = gu.qd_quat_to_rotvec(gu.qd_quat_mul(gu.qd_inv_quat(quat0), quat))
+                    for i in qd.static(range(3)):
+                        i_d = i_d_start + i
+                        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                         func_add_safe_backward(
-                            [i_d_start + i_d_, i_b],
-                            -dyn_state.dofs.pos[i_d_start + i_d_, i_b] * dyn_info.dofs.stiffness[I_d],
-                            dyn_state.dofs.qf_passive,
-                            BW,
+                            [i_d, i_b], -rotvec[i] * dyn_info.dofs.stiffness[I_d], dyn_state.dofs.qf_passive, BW
                         )
 
 
@@ -2043,16 +2054,21 @@ def func_midpoint_free_link(
 
     # Angular velocity and total torque (applied + passive + constraint + external link loads) in the inertial frame.
     # The free joint's angular DOFs are in the link frame. The stored bias force is re-added to make the gyroscopic and
-    # gravity terms explicit. It also carries the external link and coupling loads of every link of the tree (see
-    # func_bias_force), which are stripped back out so they keep their standard-path sign: the midpoint equation and its
-    # accelerating-frame gravity term regenerate only the velocity products and gravity.
+    # gravity terms explicit. It also carries the external link and coupling loads of every link of the tree, and the
+    # force compensating the weight of each (see func_link_force_initialize), which are stripped back out so they keep
+    # their standard-path sign: the midpoint equation and its accelerating-frame gravity term regenerate only the
+    # velocity products and gravity.
     ext_ang = qd.Vector.zero(gs.qd_float, 3)
     ext_vel = qd.Vector.zero(gs.qd_float, 3)
     for j_l in range(i_l, rigid_info.links_root_end[i_l]):
         J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
         if dyn_info.links.root_idx[J_l] == i_l:
+            # 'cinr_pos' is the first moment of the mass, so its moment takes the acceleration rather than the force
+            gravity_compensated = rigid_info.gravity[i_b] * dyn_info.links.gravity_compensation[J_l]
             ext_ang += dyn_state.links.cfrc_input_ang[j_l, i_b] + dyn_state.links.cfrc_external_ang[j_l, i_b]
+            ext_ang += dyn_state.links.cinr_pos[j_l, i_b].cross(gravity_compensated)
             ext_vel += dyn_state.links.cfrc_input_vel[j_l, i_b] + dyn_state.links.cfrc_external_vel[j_l, i_b]
+            ext_vel += dyn_state.links.cinr_mass[j_l, i_b] * gravity_compensated
     w_local = gs.qd_vec3(
         [
             dyn_state.dofs.vel[i_d_start + 3, i_b],
@@ -2091,9 +2107,7 @@ def func_midpoint_free_link(
     mass_inv_mat = qd.Matrix.zero(gs.qd_float, 3, 3)
     is_coupled = False
     if not is_aligned:
-        i_e = dyn_info.links.entity_idx[I_l]
-        gravity_world = rigid_info.gravity[i_b] * (1.0 - dyn_info.entities.gravity_compensation[i_e])
-        gravity = gu.qd_transform_by_quat(gravity_world, quat_x2i)
+        gravity = gu.qd_transform_by_quat(rigid_info.gravity[i_b], quat_x2i)
         is_coupled = aug_vel[0] > 0.0 or aug_vel[1] > 0.0 or aug_vel[2] > 0.0
         if is_coupled:
             R_x2i = gu.qd_quat_to_R(quat_x2i, EPS)

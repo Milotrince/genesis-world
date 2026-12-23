@@ -483,7 +483,8 @@ def check_mujoco_model_consistency(
     )
     assert_allclose(gs_eq_solparams, mj_eq_solparams, tol=tol)
 
-    assert_allclose(mj_sim.model.jnt_margin, 0, tol=tol)
+    gs_joint_margin = qd_to_numpy(gs_sim.rigid_solver.dyn_info.joints.limit_margin)
+    assert_allclose(gs_joint_margin[gs_joints_idx], mj_sim.model.jnt_margin[mj_joints_idx], tol=tol)
     gs_dofs_start = qd_to_numpy(gs_sim.rigid_solver.dyn_info.joints.dof_start)[gs_joints_idx]
     gs_joint_range = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.limit)[gs_dofs_start]
     mj_joint_range = mj_sim.model.jnt_range
@@ -497,12 +498,12 @@ def check_mujoco_model_consistency(
     for v in mj_sim.model.actuator_biastype:
         assert v in (mujoco.mjtBias.mjBIAS_AFFINE, mujoco.mjtBias.mjBIAS_NONE)
 
-    # NOTE: not considering gear for biasprm (only relevant for AFFINE actuators where gear=1 in practice).
+    # The length and the velocity that an actuator feeds back are those of the joint times the gear
     gs_act_gain = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_gain)
     gs_act_bias = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_bias)
     mj_gear = mj_sim.model.actuator_gear[:, 0]
     mj_gainprm = mj_sim.model.actuator_gainprm[:, 0] * mj_gear
-    mj_biasprm = mj_sim.model.actuator_biasprm[:, :3] * mj_gear[:, None]
+    mj_biasprm = mj_sim.model.actuator_biasprm[:, :3] * mj_gear[:, None] ** (1, 2, 2)
     assert_allclose(gs_act_gain[gs_motors_idx], mj_gainprm[mj_motors_idx], tol=tol)
     assert_allclose(gs_act_bias[gs_motors_idx], mj_biasprm[mj_motors_idx], tol=tol)
 
@@ -526,6 +527,27 @@ def _compute_efc_tolerances(mj_sim, tol):
     return efc_atol, efc_atol * mj_sim.model.opt.timestep
 
 
+def _get_effective_rows_idx(gs_sim):
+    """Return the indices of the constraint rows of Genesis that MuJoCo has a counterpart for.
+
+    Genesis gives every contact the same number of rows, and leaves the friction rows of a frictionless one with a null
+    jacobian and a null reference acceleration, where MuJoCo emits its normal row alone.
+    """
+    constraint_solver = gs_sim.rigid_solver.constraint_solver
+    n_rows = qd_to_numpy(constraint_solver.n_rows)[0]
+    # The contact rows come right after those of the equalities and of the joint friction
+    contacts_row_start = (
+        qd_to_numpy(constraint_solver.n_rows_equality)[0] + qd_to_numpy(constraint_solver.n_rows_frictionloss)[0]
+    )
+    n_contacts = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.n_contacts)[0]
+    contacts_row_end = contacts_row_start + n_contacts * gs_sim.rigid_solver.rigid_config.rows_per_contact
+    contact_rows = slice(contacts_row_start, contacts_row_end)
+    is_effective = np.ones((n_rows,), dtype=np.bool_)
+    is_effective[contact_rows] = (np.abs(qd_to_numpy(constraint_solver.jac)[contact_rows, :, 0]) > 0.0).any(axis=-1)
+    is_effective[contact_rows] |= np.abs(qd_to_numpy(constraint_solver.aref)[contact_rows, 0]) > 0.0
+    return np.flatnonzero(is_effective)
+
+
 def _pair_constraint_rows(gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, *, qvel_prev, tol, efc_atol):
     """Pair the engines' constraint rows and return the (gs_sidx, mj_sidx) permutations that align them.
 
@@ -535,15 +557,15 @@ def _pair_constraint_rows(gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, *, qvel_prev
     a friction pyramid whichever tangent the engines label first, and the limit rows. The reference acceleration and
     the row velocity separate rows sharing a jacobian, such as the two sides of a bilateral constraint.
     """
-    gs_n_rows = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_rows)[0]
+    gs_rows_idx = _get_effective_rows_idx(gs_sim)
     mj_n_rows = mj_sim.data.nefc
-    assert gs_n_rows == mj_n_rows
-    gs_jac = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.jac)[:gs_n_rows, :, 0]
+    assert len(gs_rows_idx) == mj_n_rows
+    gs_jac = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.jac)[gs_rows_idx, :, 0]
     mj_jac = mj_sim.data.efc_J.reshape([mj_n_rows, -1])
     gs_jac_dofs, mj_jac_dofs = gs_jac[:, gs_dofs_idx], mj_jac[:, mj_dofs_idx]
-    gs_efc_D = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_D)[:gs_n_rows, 0]
+    gs_efc_D = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_D)[gs_rows_idx, 0]
     mj_efc_D = mj_sim.data.efc_D
-    gs_efc_aref = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.aref)[:gs_n_rows, 0]
+    gs_efc_aref = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.aref)[gs_rows_idx, 0]
     mj_efc_aref = mj_sim.data.efc_aref
 
     cost = np.abs(gs_jac_dofs[:, None] - mj_jac_dofs[None]).max(axis=-1) / tol
@@ -559,7 +581,7 @@ def _pair_constraint_rows(gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, *, qvel_prev
     assert_allclose(gs_efc_aref[gs_sidx], mj_efc_aref[mj_sidx], atol=efc_atol, rtol=tol)
     if qvel_prev is not None:
         assert_allclose(gs_efc_vel[gs_sidx], mj_sim.data.efc_vel[mj_sidx], tol=tol)
-    return gs_sidx, mj_sidx
+    return gs_rows_idx[gs_sidx], mj_sidx
 
 
 @no_read_guard()
@@ -617,8 +639,8 @@ def check_mujoco_data_consistency(
     mj_n_contacts = mj_sim.data.ncon
     assert gs_n_contacts == mj_n_contacts, f"contact count differs: gs={gs_n_contacts} mj={mj_n_contacts}"
     gs_n_rows = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_rows)[0]
-    mj_n_rows = mj_sim.data.nefc
-    assert gs_n_rows == mj_n_rows
+    gs_rows_idx = _get_effective_rows_idx(gs_sim)
+    assert len(gs_rows_idx) == mj_sim.data.nefc
 
     efc_atol, qvel_atol = _compute_efc_tolerances(mj_sim, tol)
 
@@ -700,7 +722,7 @@ def check_mujoco_data_consistency(
                 gs_cone_rows_counted = gs_counted[gs_cone_rows] | (np.abs(gs_efc_force[gs_cone_rows]) > 0.0)
                 gs_cones_counted = gs_cone_rows_counted.reshape(-1, rows_per_contact).any(axis=1)
                 gs_counted[gs_cone_rows] = np.repeat(gs_cones_counted, rows_per_contact)
-            gs_nactive = gs_counted[gs_rows_island == gs_island].sum()
+            gs_nactive = gs_counted[gs_rows_idx][gs_rows_island[gs_rows_idx] == gs_island].sum()
             mj_native = mj_sim.data.solver.nactive[mj_stat]
             if not (qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.frictionloss) > gs.EPS).any():
                 assert mj_native == gs_nactive

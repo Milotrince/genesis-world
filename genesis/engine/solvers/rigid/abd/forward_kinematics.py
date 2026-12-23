@@ -815,7 +815,8 @@ def func_update_acc_link(
     The acceleration of link i_l of env i_b follows from the acceleration of its parent and the velocities and
     accelerations of its dofs.
 
-    The parent's acceleration must be current. A root link starts from the gravity left uncompensated by its entity.
+    The parent's acceleration must be current. A root link starts from gravity, which each link
+    compensates on its own mass (see func_link_force_initialize).
     """
     BW = qd.static(is_backward)
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -825,8 +826,7 @@ def func_update_acc_link(
     cacc_ang = qd.Vector.zero(gs.qd_float, 3)
     # A root accelerates as a link without parent, its parent never moving (see root_idx in rigid/data.py)
     if i_pl == -1 or dyn_info.links.root_idx[I_l] == i_l:
-        i_e = dyn_info.links.entity_idx[I_l]
-        dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
+        dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b]
         dyn_state.links.cdd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     else:
         dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_pl, i_b]

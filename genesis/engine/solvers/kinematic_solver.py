@@ -481,11 +481,13 @@ class KinematicSolver(Solver):
                 np.concatenate([joint.desc.dofs_vel_limit for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_invweight for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_stiffness for joint in joints], dtype=gs.np_float),
+                np.concatenate([joint.desc.dofs_rest_pos for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_damping for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_frictionloss for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_armature for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_act_gain for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_act_bias for joint in joints], dtype=gs.np_float),
+                np.concatenate([joint.desc.dofs_ctrl_range for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_force_range for joint in joints], dtype=gs.np_float),
                 self.dyn_state,
                 self.dyn_info,
@@ -657,6 +659,7 @@ class KinematicSolver(Solver):
                 np.array([joint.dof_end for joint in joints], dtype=gs.np_int),
                 np.array([joint.type for joint in joints], dtype=gs.np_int),
                 joints_sol_params,
+                np.array([joint.desc.limit_margin for joint in joints], dtype=gs.np_float),
                 np.array([joint.pos for joint in joints], dtype=gs.np_float),
                 self.dyn_info,
                 self.rigid_config,
@@ -708,6 +711,7 @@ class KinematicSolver(Solver):
         links_quat = qd_to_numpy(self.dyn_info.links.quat, transpose=False, copy=True)
         joints_pos = qd_to_numpy(self.dyn_info.joints.pos, transpose=False, copy=True)
         joints_sol_params = qd_to_numpy(self.dyn_info.joints.sol_params, transpose=False, copy=True)
+        joints_limit_margin = qd_to_numpy(self.dyn_info.joints.limit_margin, transpose=False, copy=True)
         dofs_info = self.dyn_info.dofs
         dofs_fields = (
             (dofs_info.motion_ang, "dofs_motion_ang"),
@@ -715,11 +719,13 @@ class KinematicSolver(Solver):
             (dofs_info.limit, "dofs_limit"),
             (dofs_info.vel_limit, "dofs_vel_limit"),
             (dofs_info.stiffness, "dofs_stiffness"),
+            (dofs_info.rest_pos, "dofs_rest_pos"),
             (dofs_info.damping, "dofs_damping"),
             (dofs_info.frictionloss, "dofs_frictionloss"),
             (dofs_info.armature, "dofs_armature"),
             (dofs_info.act_gain, "dofs_act_gain"),
             (dofs_info.act_bias, "dofs_act_bias"),
+            (dofs_info.ctrl_range, "dofs_ctrl_range"),
             (dofs_info.force_range, "dofs_force_range"),
         )
         dofs_values = [qd_to_numpy(field, transpose=False, copy=True) for field, _ in dofs_fields]
@@ -746,6 +752,10 @@ class KinematicSolver(Solver):
                 variants_sol_params.shape
             )
             joints_sol_params[joints_slice] = variants_sol_params[envs_variant_idx].swapaxes(0, 1)
+            variants_limit_margin = np.array(
+                [[j_fields["limit_margin"] for j_fields in joints] for joints in variants_joints]
+            )
+            joints_limit_margin[joints_slice] = variants_limit_margin[envs_variant_idx].swapaxes(0, 1)
             dofs_slice = slice(entity.dof_start, entity.dof_end)
             for dofs_value, (_, name) in zip(dofs_values, dofs_fields):
                 variants_value = np.stack(
@@ -757,6 +767,7 @@ class KinematicSolver(Solver):
         self.dyn_info.links.quat.from_numpy(links_quat)
         self.dyn_info.joints.pos.from_numpy(joints_pos)
         self.dyn_info.joints.sol_params.from_numpy(joints_sol_params)
+        self.dyn_info.joints.limit_margin.from_numpy(joints_limit_margin)
         for (field, _), dofs_value in zip(dofs_fields, dofs_values):
             field.from_numpy(dofs_value)
 
@@ -793,7 +804,6 @@ class KinematicSolver(Solver):
                 np.array([entity.link_end for entity in entities], dtype=gs.np_int),
                 np.array([0 for entity in entities], dtype=gs.np_int),
                 np.array([0 for entity in entities], dtype=gs.np_int),
-                np.array([0.0 for entity in entities], dtype=gs.np_float),
                 self.dyn_state,
                 self.dyn_info,
                 self.rigid_config,

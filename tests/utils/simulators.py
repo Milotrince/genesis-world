@@ -59,11 +59,6 @@ def build_mujoco_sim(
     # A dense constraint jacobian, whatever the dof count, so its rows compare column by column with Genesis's (see
     # _pair_constraint_rows in mujoco_parity.py)
     model.opt.jacobian = mujoco.mjtJacobian.mjJAC_DENSE
-    # FIXME: Genesis gives every contact at least the sliding-friction basis, so a geom asking for a frictionless
-    # contact through 'condim' is not honoured. Raising those to 3 keeps the constraint sets comparable, since MuJoCo
-    # would otherwise emit a single normal row where Genesis emits the whole basis. Geoms asking for torsional or
-    # rolling friction keep their own value, which Genesis follows through its friction options.
-    model.geom_condim[model.geom_condim < 3] = 3
     # FIXME: Genesis has no tendons, so a tendon's range contributes no constraint row on its side. Releasing the range
     # keeps the constraint sets comparable; a model whose behaviour depends on that range cannot be compared until
     # tendons are supported.
