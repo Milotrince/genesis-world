@@ -15,7 +15,11 @@ import genesis.utils.mesh as mu
 from genesis.constants import link_ref_frame
 from genesis.engine.entities import DroneEntity, RigidEntity, TerrainEntity
 from genesis.engine.entities.rigid_entity import RigidGeom
-from genesis.engine.entities.rigid_entity.description import RigidEntityDescription, _balanced_variant_mapping
+from genesis.engine.entities.rigid_entity.description import (
+    FRICTION_MIN_CONDIM,
+    RigidEntityDescription,
+    _balanced_variant_mapping,
+)
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
 from genesis.engine.render_context import (
     CONSTRAINT_COLOR,
@@ -96,6 +100,7 @@ from .abd.accessor import (
     kernel_control_dofs_velocity,
     kernel_get_links_acc,
     kernel_get_links_vel,
+    kernel_lift_dofs_ctrl_range,
     kernel_set_dofs_act_bias,
     kernel_set_dofs_act_gain,
     kernel_set_dofs_armature,
@@ -214,12 +219,16 @@ def _sanitize_sol_params(
 ):
     timeconst, dampratio, dmin, dmax, width, mid, power = sol_params.reshape((-1, 7)).T
     # A negative time constant and damping ratio state a stiffness and a damping (see 'gu.func_sol_stiffness_damping'),
-    # which take neither the default time constant nor its floor
-    is_timeconst = timeconst >= 0.0
+    # which take neither the default time constant nor its floor. The sign of the time constant tells the two forms
+    # apart afterwards, so a null stiffness is moved to the smallest one.
+    is_timeconst = ~((timeconst < 0.0) | ((timeconst < gs.EPS) & (dampratio < 0.0)))
+    timeconst[~is_timeconst] = timeconst[~is_timeconst].clip(max=-gs.EPS)
+    if not (abs(sol_params) < np.inf).all():
+        gs.raise_exception("Constraint solver parameters must be finite.")
     if (dampratio[~is_timeconst] > 0.0).any():
         gs.raise_exception(
-            "Constraint solver `timeconst` and `dampratio` must be both positive (time constant and damping ratio) or "
-            "both negative (stiffness and damping)."
+            "Constraint solver `dampratio` must be negative or null along with a negative `timeconst`, both stating a "
+            "stiffness and a damping. See `genesis.utils.geom.default_solver_params` for details."
         )
     if (is_timeconst & (timeconst < gs.EPS)).any() and default_timeconst is not None:
         gs.logger.debug(
@@ -1550,7 +1559,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 np.array([geom.desc.friction for geom in geoms], dtype=gs.np_float),
                 np.array([geom.desc.friction_torsional for geom in geoms], dtype=gs.np_float),
                 np.array([geom.desc.friction_rolling for geom in geoms], dtype=gs.np_float),
-                np.array([geom.desc.is_frictionless for geom in geoms], dtype=gs.np_bool),
+                np.array([geom.desc.condim for geom in geoms], dtype=gs.np_int),
                 np.array([geom.desc.priority for geom in geoms], dtype=gs.np_int),
                 np.array([geom.desc.solmix for geom in geoms], dtype=gs.np_float),
                 geoms_sol_params,
@@ -2680,6 +2689,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_set_dofs_act_bias(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
+        if name in ("kp", "act_gain", "act_bias"):
+            kernel_lift_dofs_ctrl_range(dofs_idx, envs_idx_, self.dyn_info, self.rigid_config)
 
     def set_dofs_kp(self, kp, dofs_idx=None, envs_idx=None):
         self._set_dofs_info([kp], dofs_idx, "kp", envs_idx)
@@ -3348,11 +3359,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         potential_energy = -torch.sum(links_mass * g_dot_p, dim=-1)
 
         # The spring force is proportional to the deflection of `dofs.pos` from the rest position of the spring, so the
-        # elastic energy integrates directly against it whatever the neutral configuration. A ball joint holds the Euler angles
-        # of its orientation there instead, while its spring stores the energy of the rotation vector of that
-        # orientation relative to its neutral one (see func_torque_and_passive_force). The orientation is recovered
-        # from those angles rather than read from 'qpos', so that every term describes the state the other derived
-        # quantities describe, which precedes the integration of the last step under MuJoCo compatibility.
+        # elastic energy integrates directly against it whatever the neutral configuration. A ball joint holds the Euler
+        # angles of its orientation there instead, while its spring stores the energy of the rotation vector of that
+        # orientation relative to its neutral one (see func_torque_and_passive_force). The orientation is recovered from
+        # those angles rather than read from 'qpos', so that every term describes the state the other derived quantities
+        # describe, which precedes the integration of the last step under MuJoCo compatibility.
         dofs_envs_idx = envs_idx if self._options.batch_dofs_info else None
         dofs_rest_pos = qd_to_torch(self.dyn_info.dofs.rest_pos, dofs_envs_idx, transpose=True)
         dofs_deflection = self._read_data(self.dyn_state.dofs.pos, envs_idx, None, copy=True) - dofs_rest_pos
@@ -3447,23 +3458,29 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             gs.raise_exception(f"Invalid `name` {name}.")
 
         if gs.use_zerocopy:
-            field = qd_to_torch(field, copy=False)
-            assign_indexed_tensor(field, indices_to_mask(geoms_idx), values)
-            if name == "friction":
-                # A coefficient set by the user applies to the contacts between frictionless geoms too
-                is_frictionless = qd_to_torch(self.dyn_info.geoms.is_frictionless, copy=False)
-                assign_indexed_tensor(is_frictionless, indices_to_mask(geoms_idx), False)
+            field_t = qd_to_torch(field, copy=False)
+            assign_indexed_tensor(field_t, indices_to_mask(geoms_idx), values)
+        else:
+            values, geoms_idx, _ = self._sanitize_io_variables(
+                values, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, is_batched=False, skip_allocation=True
+            )
+            kernel_set_info(geoms_idx, values, field)
+
+        # A coefficient set by the user applies, whatever the condim the asset states (see 'RigidGeomDescription')
+        is_geom_set = torch.zeros((self.n_geoms,), dtype=torch.bool, device=gs.device)
+        assign_indexed_tensor(is_geom_set, indices_to_mask(geoms_idx), True)
+        if name != "friction":
+            is_geom_set &= qd_to_torch(field) > 0.0
+        condim = qd_to_torch(self.dyn_info.geoms.condim, copy=False if gs.use_zerocopy else None)
+        condim_raised = torch.where(is_geom_set, condim.clamp(min=FRICTION_MIN_CONDIM[name]), condim)
+        if gs.use_zerocopy:
+            condim.copy_(condim_raised)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-            return
-
-        values, geoms_idx, _ = self._sanitize_io_variables(
-            values, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, is_batched=False, skip_allocation=True
-        )
-        kernel_set_info(geoms_idx, values, field)
-        if name == "friction":
-            is_frictionless = torch.zeros(geoms_idx.shape, dtype=gs.tc_bool, device=gs.device)
-            kernel_set_info(geoms_idx, is_frictionless, self.dyn_info.geoms.is_frictionless)
+        else:
+            kernel_set_info(
+                torch.arange(self.n_geoms, dtype=gs.tc_int, device=gs.device), condim_raised, self.dyn_info.geoms.condim
+            )
 
     def set_geoms_friction(self, friction, geoms_idx=None):
         """Set the sliding friction coefficient of the given geoms."""

@@ -91,37 +91,30 @@ def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("is_type_from_class", [False, True])
-def test_mjcf_exclude_ground_plane(is_type_from_class, box_plan):
-    if is_type_from_class:
-        box_plan = copy.deepcopy(box_plan)
-        plane = box_plan.find("./worldbody/geom[@type='plane']")
-        ET.SubElement(
-            ET.SubElement(box_plan.find("default"), "default", {"class": "ground"}),
-            "geom",
-            type=plane.attrib.pop("type"),
-        )
-        plane.set("class", "ground")
-    mjcf = ET.tostring(box_plan, encoding="unicode")
+def test_mjcf_exclude_ground_plane(box_plan):
+    # The type of the plane comes from a default class
+    box_plan_class = copy.deepcopy(box_plan)
+    plane = box_plan_class.find("./worldbody/geom[@type='plane']")
+    ground_default = ET.SubElement(box_plan_class.find("default"), "default", {"class": "ground"})
+    ET.SubElement(ground_default, "geom", type=plane.attrib.pop("type"))
+    plane.set("class", "ground")
 
     scene = gs.Scene()
-    entity_with_ground = scene.add_entity(
-        gs.morphs.MJCF(
-            file=mjcf,
-            exclude_ground_plane=False,
+    entities = [
+        scene.add_entity(
+            gs.morphs.MJCF(
+                file=ET.tostring(mjcf, encoding="unicode"),
+                exclude_ground_plane=exclude_ground_plane,
+            )
         )
-    )
-    entity_without_ground = scene.add_entity(
-        gs.morphs.MJCF(
-            file=mjcf,
-            exclude_ground_plane=True,
-        )
-    )
+        for mjcf in (box_plan, box_plan_class)
+        for exclude_ground_plane in (False, True)
+    ]
     scene.build()
 
-    assert_equal(sum(geom.type == gs.GEOM_TYPE.PLANE for geom in entity_with_ground.geoms), 1)
-    assert_equal(sum(geom.type == gs.GEOM_TYPE.PLANE for geom in entity_without_ground.geoms), 0)
-    assert_equal(sum(geom.type == gs.GEOM_TYPE.BOX for geom in entity_without_ground.geoms), 1)
+    BOX, PLANE = gs.GEOM_TYPE.BOX, gs.GEOM_TYPE.PLANE
+    geoms_type = [sorted(geom.type for geom in entity.geoms) for entity in entities]
+    assert geoms_type == [sorted((BOX, PLANE)), [BOX]] * 2
 
 
 @pytest.mark.required
