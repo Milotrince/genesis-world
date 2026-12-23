@@ -49,7 +49,6 @@ from .inertial import (
     compose_inertial_from_g_infos,
     compose_inertial_properties,
     finalize_inertial,
-    get_local_inertial_from_geom,
 )
 
 # Rounding a pose parsed from a file may carry, within which it reads as the identity
@@ -72,6 +71,8 @@ PRIMITIVE_GEOM_TYPES = (
 DEFAULT_FRICTION = 1.0
 DEFAULT_FRICTION_TORSIONAL = 0.005
 DEFAULT_FRICTION_ROLLING = 0.0001
+# Smallest condim from which each coefficient applies to a contact (see 'RigidGeomDescription')
+FRICTION_MIN_CONDIM = {"friction": 3, "friction_torsional": 4, "friction_rolling": 6}
 
 
 @dataclass(kw_only=True)
@@ -163,8 +164,11 @@ class RigidGeomDescription(BaseRigidGeomDescription):
 
     Where two geoms of different 'priority' collide, the one of higher priority gives the contact its friction and its
     solver parameters. Geoms of equal priority average their solver parameters with the weights 'solmix', and the
-    contact takes the larger friction. A contact between two geoms that are both 'is_frictionless' has no sliding
-    friction, whatever their coefficients.
+    contact takes the larger of each friction coefficient. Solver parameters stating a stiffness and a damping directly
+    take the smaller of each value instead of the average.
+
+    'condim' states which coefficients apply: none for 1, the sliding one from 3, the torsional one from 4 and the
+    rolling one from 6. A contact takes the larger 'condim' of two geoms of equal priority.
 
     'density' is the density of this geometry alone, which the link inertial is resolved against. It is None where
     neither the asset nor the material states one, leaving the geom to take the density of its entity.
@@ -188,7 +192,7 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     assets: "tuple[mu.GeomAsset, ...]"
     # Whether the contacts of the geom are drawn as markers (see 'gs.options.Geom.visualize_contact')
     visualize_contact: bool = False
-    is_frictionless: bool = False
+    condim: int = 6
     priority: int = 0
     solmix: float = 1.0
 
@@ -1288,6 +1292,14 @@ class KinematicEntityDescription(EntityDescription):
         # Exclude joints with 0 dofs to align with Mujoco
         links_j_infos = [[j_info for j_info in link_j_infos if j_info["n_dofs"] > 0] for link_j_infos in links_j_infos]
 
+        # A geom stating its mass takes the density giving that mass to its geometry. A geom spanning no volume has no
+        # mass to give, and one stating a null mass has none whatever its volume.
+        for g_info in chain.from_iterable(links_g_infos):
+            mass = g_info.pop("mass", None)
+            if mass is not None:
+                volume = compose_inertial_from_g_infos([g_info], rho=1.0).mass if mass > 0.0 else 0.0
+                g_info["density"] = mass / volume if volume > 0.0 else 0.0
+
         # The names from the tree root down to each link, for 'gs.indices.Link'. Every parent precedes its children.
         for l_info in l_infos:
             parent_idx = l_info["parent_idx"]
@@ -1849,17 +1861,6 @@ class RigidEntityDescription(KinematicEntityDescription):
         asset, and a field a patch gives as None stands for the value of the asset. Geoms of different values never fuse
         in post-processing.
         """
-        # A geom stating its mass takes the density giving that mass to its geometry, before the convexification of the
-        # latter. A geom spanning no volume has no mass to give.
-        for g_info in chain.from_iterable(links_g_infos):
-            mass = g_info.pop("mass", None)
-            if mass is not None:
-                if "vmesh" in g_info:
-                    geom_type, geom_data, mesh = gs.GEOM_TYPE.MESH, None, g_info["vmesh"]
-                else:
-                    geom_type, geom_data, mesh = g_info["type"], g_info["data"], g_info["mesh"]
-                volume = get_local_inertial_from_geom(geom_type, geom_data, mesh).mass
-                g_info["density"] = mass / volume if volume > 0.0 else 0.0
         cg_infos, geoms_link_idx = [], []
         for i_l, link_g_infos in enumerate(links_g_infos):
             for g_info in link_g_infos:
@@ -1869,14 +1870,7 @@ class RigidEntityDescription(KinematicEntityDescription):
         # The values the asset states, which a field given as None on a patch stands for, the asset stating a density
         # where a patch sets 'rho'. They are read before the material drops them.
         asset_names = ["density" if name == "rho" else name for name in gs.options.Geom.model_fields]
-        geoms_asset_values = [
-            {name: g_info.get(name) for name in (*asset_names, "is_frictionless")} for g_info in cg_infos
-        ]
-        # Every link of an MJCF states its mass, so the density of its geoms only serves to recompute the inertia.
-        # Dropping it otherwise lets geoms that differ by nothing else fuse in post-processing.
-        if isinstance(morph, gs.morphs.MJCF) and not morph.recompute_inertia:
-            for g_info in chain.from_iterable(links_g_infos):
-                g_info.pop("density", None)
+        geoms_asset_values = [{name: g_info.get(name) for name in asset_names} for g_info in cg_infos]
         # A material value overrides the one each geom of the asset states. Dropping the density up front keeps the
         # align anchor, its all-or-none source check and the inertia estimate uniform-density. The fields of a geom but
         # the drawing of its contacts mirror those of the material.
@@ -1885,8 +1879,14 @@ class RigidEntityDescription(KinematicEntityDescription):
                 for link_g_infos in links_g_infos:
                     for g_info in link_g_infos:
                         g_info.pop(asset_name, None)
-                        if name == "friction":
-                            g_info.pop("is_frictionless", None)
+        geoms_coefficients = [
+            {
+                "friction": self.spec.material.friction,
+                "friction_torsional": self.spec.material.friction_torsional,
+                "friction_rolling": self.spec.material.friction_rolling,
+            }
+            for _ in cg_infos
+        ]
         patches = [patch for patch in self.spec.patches if isinstance(patch.options, gs.options.Geom)]
         if patches:
             fields_patch_idx = resolve_patches_fields(
@@ -1907,8 +1907,8 @@ class RigidEntityDescription(KinematicEntityDescription):
                 for i_g in np.flatnonzero(geoms_patch_idx >= 0):
                     value = patches_values[geoms_patch_idx[i_g]][name]
                     g_info = cg_infos[i_g]
-                    if name == "friction":
-                        g_info["is_frictionless"] = value is None and geoms_asset_values[i_g]["is_frictionless"]
+                    if name in FRICTION_MIN_CONDIM:
+                        geoms_coefficients[i_g][name] = value
                     if value is not None:
                         g_info[name] = value
                     elif name == "visualize_contact":
@@ -1924,6 +1924,13 @@ class RigidEntityDescription(KinematicEntityDescription):
                         # The coefficient of the asset, or the solver default when it states none
                         asset_value = geoms_asset_values[i_g][name]
                         g_info[name] = default_coefficients[name] if asset_value is None else asset_value
+        # A coefficient set by the user applies, whatever the condim the asset states
+        for g_info, coefficients in zip(cg_infos, geoms_coefficients):
+            if "condim" in g_info:
+                for name, min_condim in FRICTION_MIN_CONDIM.items():
+                    coefficient = coefficients[name]
+                    if coefficient is not None and (name == "friction" or coefficient > 0.0):
+                        g_info["condim"] = max(g_info["condim"], min_condim)
         super()._resolve_geoms_values(morph, links_path, links_g_infos, resolution)
 
     def _resolve_inertial(
@@ -1974,6 +1981,10 @@ class RigidEntityDescription(KinematicEntityDescription):
                 coefficient = g_info.get(name, material_coefficient)
                 coefficients.append(default_coefficient if coefficient is None else coefficient)
             friction, friction_torsional, friction_rolling = coefficients
+            # An asset that states no condim applies the coefficients that are not null
+            condim = g_info.get("condim")
+            if condim is None:
+                condim = 6 if friction_rolling > 0.0 else 4 if friction_torsional > 0.0 else 3
             cg_descs.append(
                 RigidGeomDescription(
                     pos=g_info.get("pos", gu.zero_pos()),
@@ -1988,7 +1999,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                     friction_torsional=friction_torsional,
                     friction_rolling=friction_rolling,
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
-                    is_frictionless=bool(g_info.get("is_frictionless")),
+                    condim=condim,
                     priority=g_info.get("priority", 0),
                     solmix=g_info.get("solmix", 1.0),
                     assets=g_info["assets"],

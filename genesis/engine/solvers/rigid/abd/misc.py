@@ -744,7 +744,7 @@ def kernel_init_geom_fields(
     geoms_friction: qd.types.ndarray(),
     geoms_friction_torsional: qd.types.ndarray(),
     geoms_friction_rolling: qd.types.ndarray(),
-    geoms_is_frictionless: qd.types.ndarray(),
+    geoms_condim: qd.types.ndarray(),
     geoms_priority: qd.types.ndarray(),
     geoms_solmix: qd.types.ndarray(),
     geoms_sol_params: qd.types.ndarray(element_dim=1),
@@ -790,7 +790,7 @@ def kernel_init_geom_fields(
         dyn_info.geoms.friction[i_g] = geoms_friction[i_g]
         dyn_info.geoms.friction_torsional[i_g] = geoms_friction_torsional[i_g]
         dyn_info.geoms.friction_rolling[i_g] = geoms_friction_rolling[i_g]
-        dyn_info.geoms.is_frictionless[i_g] = geoms_is_frictionless[i_g]
+        dyn_info.geoms.condim[i_g] = geoms_condim[i_g]
         dyn_info.geoms.priority[i_g] = geoms_priority[i_g]
         dyn_info.geoms.solmix[i_g] = geoms_solmix[i_g]
 

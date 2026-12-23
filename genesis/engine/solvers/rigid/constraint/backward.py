@@ -367,26 +367,14 @@ def kernel_manual_add_joint_limit_constraints_bw(
             for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
                 I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
 
-                if (
-                    dyn_info.joints.type[I_j] == gs.JOINT_TYPE.REVOLUTE
-                    or dyn_info.joints.type[I_j] == gs.JOINT_TYPE.PRISMATIC
-                ):
-                    i_q = dyn_info.joints.q_start[I_j]
-                    i_d = dyn_info.joints.dof_start[I_j]
-                    I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-
-                    limit_margin = dyn_info.joints.limit_margin[I_j]
-                    pos_delta_min = rigid_info.qpos[i_q, i_b] - dyn_info.dofs.limit[I_d][0] - limit_margin
-                    pos_delta_max = dyn_info.dofs.limit[I_d][1] - rigid_info.qpos[i_q, i_b] - limit_margin
-                    pos_delta = qd.min(pos_delta_min, pos_delta_max)
-
+                for i_side in range(2):
+                    i_d, pos_delta = solver.func_joint_limit_gap(i_j, i_side, i_b, dyn_info, rigid_info, rigid_config)
                     if pos_delta < 0:
+                        i_q = dyn_info.joints.q_start[I_j]
+                        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                         i_row = i_row_next
                         i_row_next = i_row_next + 1
-
-                        # Replay forward intermediates (cheap, avoids stashing).
-                        sign_pos = (pos_delta_min < pos_delta_max) * 2 - 1
-                        sign = gs.qd_float(sign_pos)
+                        sign = gs.qd_float(1 - 2 * i_side)
 
                         sol_params = dyn_info.joints.sol_params[I_j]
                         imp, damping, stiffness, d_imp_d_imp_x = gu.func_imp_aref_grad(sol_params, pos_delta)

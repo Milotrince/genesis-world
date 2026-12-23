@@ -2623,8 +2623,8 @@ def default_solver_params():
     contact. Setting ``dampratio`` to zero is forbidden as it removes the elastic restoring force entirely. Use a
     small positive value (e.g. ``0.01``) with a large ``timeconst`` (e.g. ``1.0``) for nearly undamped elastic contact.
 
-    A negative ``timeconst`` and a negative ``dampratio`` state the stiffness and the damping themselves, with
-    ``k = -timeconst / dmax**2`` and ``b = -dampratio / dmax``. Both take the same form.
+    A negative ``timeconst`` along with a negative or null ``dampratio`` states the stiffness and the damping themselves,
+    with ``k = -timeconst / dmax**2`` and ``b = -dampratio / dmax``.
 
     The impedance parameters ``(dmin, dmax, width, mid, power)`` control the depth-dependent constraint rigidity.
 

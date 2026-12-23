@@ -1801,16 +1801,19 @@ def func_torque_and_passive_force(
                 elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                     # The dofs are the angular velocity in the link frame, so the conjugate displacement is the rotation
                     # vector from the neutral orientation in that same frame, where dofs.pos holds Euler angles.
-                    i_q = dyn_info.joints.q_start[I_j]
-                    quat = qd.Vector([rigid_info.qpos[i_q + i, i_b] for i in range(4)], dt=gs.qd_float)
-                    quat0 = qd.Vector([rigid_info.qpos0[i_q + i, i_b] for i in range(4)], dt=gs.qd_float)
-                    rotvec = gu.qd_quat_to_rotvec(gu.qd_quat_mul(gu.qd_inv_quat(quat0), quat))
+                    stiffness = qd.Vector.zero(gs.qd_float, 3)
                     for i in qd.static(range(3)):
-                        i_d = i_d_start + i
-                        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-                        func_add_safe_backward(
-                            [i_d, i_b], -rotvec[i] * dyn_info.dofs.stiffness[I_d], dyn_state.dofs.qf_passive, BW
-                        )
+                        I_d = [i_d_start + i, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start + i
+                        stiffness[i] = dyn_info.dofs.stiffness[I_d]
+                    if stiffness.max() > 0.0:
+                        i_q = dyn_info.joints.q_start[I_j]
+                        quat = qd.Vector([rigid_info.qpos[i_q + i, i_b] for i in range(4)], dt=gs.qd_float)
+                        quat0 = qd.Vector([rigid_info.qpos0[i_q + i, i_b] for i in range(4)], dt=gs.qd_float)
+                        rotvec = gu.qd_quat_to_rotvec(gu.qd_quat_mul(gu.qd_inv_quat(quat0), quat))
+                        for i in qd.static(range(3)):
+                            func_add_safe_backward(
+                                [i_d_start + i, i_b], -rotvec[i] * stiffness[i], dyn_state.dofs.qf_passive, BW
+                            )
 
 
 @qd.func

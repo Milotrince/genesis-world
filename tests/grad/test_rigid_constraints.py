@@ -101,6 +101,7 @@ def test_joint_limit_grad(grad_slider_limit, precision, show_viewer):
     "model_name",
     [
         "grad_slider_limit",
+        "grad_slider_limit_margin",
         "grad_cartpole",
         pytest.param("grad_hopper", marks=pytest.mark.required),
     ],
@@ -113,6 +114,7 @@ def test_per_step_force_into_limit_grad(model_name, request, precision, show_vie
     # fp32 tolerance).
     gravity, n_steps, per_step_force, is_links_loss, sanity_dof, sanity_thresh, init_pos, fp32_tol = {
         "grad_slider_limit": ((0.0, 0.0, 0.0), 10, [500.0], False, 0, 0.5, None, 1e-4),
+        "grad_slider_limit_margin": ((0.0, 0.0, 0.0), 10, [60.0], False, 0, 0.1, None, 1e-4),
         "grad_cartpole": ((0.0, 0.0, -9.81), 15, [2000.0, 0.0], False, 0, 0.5, [0.0, -math.pi], 2e-4),
         "grad_hopper": ((0.0, 0.0, 0.0), 10, [0.0, 0.0, 0.0, 0.0, 0.0, 200.0], True, 5, 0.7, None, 5e-5),
     }[model_name]

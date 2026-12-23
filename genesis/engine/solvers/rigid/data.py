@@ -380,7 +380,7 @@ class GeomsInfo(Data, kind=DataKind.INFO, shape=(GEOMS,)):
     friction_torsional: qd.Tensor = field(float)
     friction_rolling: qd.Tensor = field(float)
     # How the contact parameters of two geoms combine (see func_set_contact)
-    is_frictionless: qd.Tensor = field(bool)
+    condim: qd.Tensor = field(int)
     priority: qd.Tensor = field(int)
     solmix: qd.Tensor = field(float)
     sol_params: qd.Tensor = field((float, 7))

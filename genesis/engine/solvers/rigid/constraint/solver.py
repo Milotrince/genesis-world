@@ -135,15 +135,21 @@ class ConstraintSolver:
         # Note that it must be over-estimated because friction parameters and joint limits may be updated dynamically.
         # * rows_per_contact rows per contact, bounded by the post-pruning contact budget enforced by the
         #   collider
-        # * 1 row per 1DoF joint limit (upper and lower, if not inf)
+        # * 1 row per 1DoF joint for its lower or upper limit, and 1 more when its margin may leave it past both at once
         # * 1 row per dof frictionloss
         # * up to 6 rows per equality (weld)
         # * 1 more row per dynamic constraint (a screw adds a friction row and a limit row to its 5 equality rows)
         # The collider resolves the option 'max_contacts' (see 'max_contacts' in 'Collider._init_collision_fields')
         rows_per_contact = rigid_solver.rigid_config.rows_per_contact
-        self.max_constraint_rows = (
+        joints_type = np.array([joint.type for joint in self._solver.joints], dtype=gs.np_int)
+        joints_has_limit = np.isin(joints_type, (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC))
+        joints_has_margin = qd_to_numpy(self._solver.dyn_info.joints.limit_margin)[: self._solver.n_joints] > 0.0
+        if self._solver._options.batch_joints_info:
+            joints_has_margin = joints_has_margin.any(axis=-1)
+        self.max_constraint_rows = int(
             rows_per_contact * rigid_solver._options.max_contacts
-            + sum(joint.type in (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC) for joint in self._solver.joints)
+            + joints_has_limit.sum()
+            + (joints_has_limit & joints_has_margin).sum()
             + self._solver.n_dofs
             + self._solver.max_equalities_ * 6
             + self._solver._options.max_dynamic_constraints
@@ -1518,45 +1524,46 @@ def kernel_add_inequality_constraints(
 
 
 @qd.func
-def _func_joint_limit_gap(i_j: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
-    """Return the dof of a joint and its distances to the lower and upper limits past its margin, positive within them.
+def func_joint_limit_gap(
+    i_j: int, i_side: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
+    """Return the dof of a joint and its distance to one of its limits past its margin, positive within it.
 
-    A joint other than revolute or prismatic is reported within its limits.
+    The side is 0 for the lower limit and 1 for the upper one. The margin may leave a joint past both at once. A joint
+    other than revolute or prismatic is reported within its limits.
     """
     I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
     i_d = dyn_info.joints.dof_start[I_j]
-    pos_delta_min = gs.qd_float(1.0)
-    pos_delta_max = gs.qd_float(1.0)
+    pos_delta = gs.qd_float(1.0)
     if dyn_info.joints.type[I_j] == gs.JOINT_TYPE.REVOLUTE or dyn_info.joints.type[I_j] == gs.JOINT_TYPE.PRISMATIC:
         i_q = dyn_info.joints.q_start[I_j]
         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-        limit_margin = dyn_info.joints.limit_margin[I_j]
-        pos_delta_min = rigid_info.qpos[i_q, i_b] - dyn_info.dofs.limit[I_d][0] - limit_margin
-        pos_delta_max = dyn_info.dofs.limit[I_d][1] - rigid_info.qpos[i_q, i_b] - limit_margin
-    return i_d, pos_delta_min, pos_delta_max
+        qpos = rigid_info.qpos[i_q, i_b]
+        limit = dyn_info.dofs.limit[I_d]
+        pos_delta = (qpos - limit[0] if i_side == 0 else limit[1] - qpos) - dyn_info.joints.limit_margin[I_j]
+    return i_d, pos_delta
 
 
 @qd.func
 def _func_add_joint_limit_row(
     i_row: int,
     i_j: int,
+    i_side: int,
     i_d: int,
     i_b: int,
-    pos_delta_min: float,
-    pos_delta_max: float,
+    pos_delta: float,
     dyn_state: DynState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Write row i_row of the constraint system for the joint i_j past one of its limits."""
+    """Write row i_row of the constraint system for the joint i_j past the limit of one side."""
     EPS = rigid_info.EPS[None]
     I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
 
-    pos_delta = qd.min(pos_delta_min, pos_delta_max)
-    jac = (pos_delta_min < pos_delta_max) * 2 - 1
+    jac = 1 - 2 * i_side
     jac_qvel = jac * dyn_state.dofs.vel[i_d, i_b]
     imp, aref = gu.func_imp_aref(dyn_info.joints.sol_params[I_j], pos_delta, jac_qvel, pos_delta)
     diag = qd.max(dyn_info.dofs.invweight[I_d] * (1 - imp) / imp, EPS)
@@ -1822,33 +1829,31 @@ def func_add_limit_constraints(
     B = constraint_state.jac.shape[2]
     n_links = dyn_info.links.root_idx.shape[0]
 
-    # On the cooperative path, one block per env takes 32 joints at a time, and a prefix sum over the lanes numbers the
-    # rows of the joints at their limit in joint order, the order of the serial walk over links below.
+    # On the cooperative path, one block per env takes the two limits of 16 joints at a time, and a prefix sum over the
+    # lanes numbers the rows of the limits reached in joint order, the order of the serial walk over links below.
     if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.enable_joint_limit):
         BLOCK_DIM = qd.static(32)
         n_joints = dyn_info.joints.type.shape[0]
         qd.loop_config(name="add_limit_constraints", block_dim=BLOCK_DIM)
         for i_b, tid in qd.ndrange(B, BLOCK_DIM):
             i_row_limit_next = constraint_state.n_rows[i_b]
-            for i_chunk_ in range((n_joints + BLOCK_DIM - 1) // BLOCK_DIM):
-                i_j = i_chunk_ * BLOCK_DIM + tid
+            for i_chunk_ in range((2 * n_joints + BLOCK_DIM - 1) // BLOCK_DIM):
+                i_limit = i_chunk_ * BLOCK_DIM + tid
+                i_j, i_side = i_limit // 2, i_limit % 2
                 i_d = 0
-                pos_delta_min = gs.qd_float(1.0)
-                pos_delta_max = gs.qd_float(1.0)
+                pos_delta = gs.qd_float(1.0)
                 if i_j < n_joints:
-                    i_d, pos_delta_min, pos_delta_max = _func_joint_limit_gap(
-                        i_j, i_b, dyn_info, rigid_info, rigid_config
-                    )
-                is_at_limit = qd.min(pos_delta_min, pos_delta_max) < 0
+                    i_d, pos_delta = func_joint_limit_gap(i_j, i_side, i_b, dyn_info, rigid_info, rigid_config)
+                is_at_limit = pos_delta < 0.0
                 n_rows_incl, n_rows_chunk = su.qd_block_scan(qd.cast(is_at_limit, gs.qd_int))
                 if is_at_limit:
                     _func_add_joint_limit_row(
                         i_row_limit_next + n_rows_incl - 1,
                         i_j,
+                        i_side,
                         i_d,
                         i_b,
-                        pos_delta_min,
-                        pos_delta_max,
+                        pos_delta,
                         dyn_state,
                         constraint_state,
                         dyn_info,
@@ -1869,24 +1874,23 @@ def func_add_limit_constraints(
                 for i_l in range(n_links):
                     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                     for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
-                        i_d, pos_delta_min, pos_delta_max = _func_joint_limit_gap(
-                            i_j, i_b, dyn_info, rigid_info, rigid_config
-                        )
-                        if qd.min(pos_delta_min, pos_delta_max) < 0:
-                            i_row = qd.atomic_add(constraint_state.n_rows[i_b], 1)
-                            _func_add_joint_limit_row(
-                                i_row,
-                                i_j,
-                                i_d,
-                                i_b,
-                                pos_delta_min,
-                                pos_delta_max,
-                                dyn_state,
-                                constraint_state,
-                                dyn_info,
-                                rigid_info,
-                                rigid_config,
-                            )
+                        for i_side in range(2):
+                            i_d, pos_delta = func_joint_limit_gap(i_j, i_side, i_b, dyn_info, rigid_info, rigid_config)
+                            if pos_delta < 0.0:
+                                i_row = qd.atomic_add(constraint_state.n_rows[i_b], 1)
+                                _func_add_joint_limit_row(
+                                    i_row,
+                                    i_j,
+                                    i_side,
+                                    i_d,
+                                    i_b,
+                                    pos_delta,
+                                    dyn_state,
+                                    constraint_state,
+                                    dyn_info,
+                                    rigid_info,
+                                    rigid_config,
+                                )
             constraint_state.n_rows[i_b] = func_add_dynamic_constraint_rows_per_env(
                 0, i_b, constraint_state.n_rows[i_b], dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
             )

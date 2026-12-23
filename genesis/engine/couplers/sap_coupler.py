@@ -1394,6 +1394,11 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             rigid_rigid_geoms = [geom for geom, is_geom_paired in zip(volume_geoms, is_paired) if is_geom_paired]
             self._has_rigid_rigid_contact = len(rigid_rigid_geoms) > 0
             has_tet_contact |= self._has_rigid_rigid_contact
+            if any(geom.desc.condim < 3 or geom.desc.priority != 0 for geom in rigid_rigid_geoms):
+                gs.logger.warning(
+                    "The SAP coupler ignores the contact priority and the frictionless contacts (condim 1) that MJCF "
+                    "geoms state. The contacts of two rigid geoms take the geometric mean of their friction."
+                )
             # The rigid solver leaves its equality constraints to this coupler, unless constraints are disabled. The
             # joint equalities are those of the scene, while the slots of the equalities coupling two links also take
             # the ones added after the build (see 'RigidSolver.add_weld_constraint').

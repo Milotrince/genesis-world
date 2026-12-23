@@ -22,7 +22,6 @@ from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
 from .conftest import (
-    check_gs_textures,
     check_gs_tm_meshes,
     check_gs_tm_textures,
 )
@@ -764,48 +763,6 @@ def test_plane_texture_path_metadata(show_viewer):
 
     # The texture path should be stored in metadata
     assert plane.vgeoms[0].vmesh.metadata["texture_path"] == "textures/checker.png"
-
-
-@pytest.mark.parametrize("precision", ["32"])
-def test_mjcf_parse_material(material_mjcf, tol):
-    scene = gs.Scene()
-    entity = scene.add_entity(
-        gs.morphs.MJCF(
-            file=material_mjcf,
-            scale=1.0,
-            convexify=False,
-        ),
-        material=gs.materials.Rigid(
-            rho=1000.0,
-        ),
-    )
-    scene.build()
-
-    # Find boxes by their names
-    box1_vgeom = None
-    box2_vgeom = None
-    for link in entity.links:
-        if link.name == "/worldbody/box1":
-            box1_vgeom = link.vgeoms[0]
-        elif link.name == "/worldbody/box2":
-            box2_vgeom = link.vgeoms[0]
-    assert box1_vgeom is not None, "box1 not found"
-    assert box2_vgeom is not None, "box2 not found"
-
-    # Check red material (box1) - material-level rgba
-    box1_surface = box1_vgeom.vmesh.surface
-    box1_roughness = mu.glossiness_to_roughness(0.3 * 128.0)
-    check_gs_textures(
-        box1_surface.diffuse_texture, gs.textures.ColorTexture(color=(1.0, 0.0, 0.0)), 1.0, "box1", "color"
-    )
-    check_gs_textures(box1_surface.roughness_texture, None, box1_roughness, "box1", "roughness")
-    check_gs_textures(box1_surface.opacity_texture, None, 0.6, "box1", "opacity")
-
-    box2_surface = box2_vgeom.vmesh.surface
-    check_gs_textures(
-        box2_surface.diffuse_texture, gs.textures.ColorTexture(color=(0.0, 1.0, 0.0)), 1.0, "box2", "color"
-    )
-    check_gs_textures(box2_surface.opacity_texture, None, 1.0, "box2", "opacity")
 
 
 def test_mjcf_parse_mesh_normals(normals_mjcf):

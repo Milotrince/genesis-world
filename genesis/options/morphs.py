@@ -1024,7 +1024,9 @@ class MJCF(FileMorph):
     Note
     ----
     An actuator with a position or velocity feedback is driven through `control_dofs_position`, whose target is the
-    control of the actuator, clamped to its control range. A target is relative to the initial position of the joint.
+    control of the actuator, clamped to its control range. The target of a position feedback is relative to the initial
+    position of the joint. The feedback only acts under position control: a joint under force control takes the
+    commanded force alone, and one that never received a target takes none.
     An actuator driving a tendon that spans several joints is approximated by one actuator per joint, which assumes that
     these joints move together. Loading warns about the features of the model that the simulation ignores.
 

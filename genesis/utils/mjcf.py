@@ -1,6 +1,6 @@
 import os
 import xml.etree.ElementTree as ET
-from bisect import bisect_right
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -105,69 +105,82 @@ def build_model(
             is_urdf_file = root.tag == "robot"
             mjcf = ET.SubElement(root, "mujoco") if is_urdf_file else root
 
-        # Parse all included sub-models recursively
-        root_parent_stack = [(mjcf, Path(""))]
-        while root_parent_stack:
-            xml_root, parent_path = root_parent_stack.pop()
-            for elem in tuple(xml_root.findall("include")):
-                include_path = parent_path / elem.attrib["file"]
-                include_root = ET.parse(Path(asset_path) / include_path).getroot()
-                # Mesh file paths in the included file are relative to that file's directory, whereas meshdir
-                # points at the top-level model, so rewrite them to stay valid once inlined. Only <asset> meshes
-                # reference a file; a <mesh> under <default> is a default class setting attributes (e.g.
-                # maxhullvert) and a vertex mesh under <asset> is procedural, both carrying no file to rewrite.
-                for include_elem in include_root.findall(".//asset/mesh[@file]"):
-                    if include_elem.attrib["file"]:
-                        include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
-                for child in include_root:
-                    mjcf.append(child)
-                mjcf.remove(elem)
-                root_parent_stack.append((include_root, include_path))
+        # An attached model is a document of its own, with its own directories and defaults. It goes through the same
+        # processing as the model attaching it, and is handed over to MuJoCo by content rather than by path.
+        attached_models = {}
+        documents = [(mjcf, asset_path)]
+        while documents:
+            document, document_dir = documents.pop()
 
-        # Make sure compiler options are defined
-        compiler = mjcf.find("compiler")
-        if compiler is None:
-            compiler = ET.SubElement(mjcf, "compiler")
+            # Parse all included sub-models recursively
+            root_parent_stack = [(document, Path(""))]
+            while root_parent_stack:
+                xml_root, parent_path = root_parent_stack.pop()
+                for elem in tuple(xml_root.findall("include")):
+                    include_path = parent_path / elem.attrib["file"]
+                    include_root = ET.parse(Path(document_dir) / include_path).getroot()
+                    # Mesh and model file paths in the included file are relative to that file's directory, whereas
+                    # meshdir points at the top-level model, so rewrite them to stay valid once inlined. Only <asset>
+                    # meshes reference a file; a <mesh> under <default> is a default class setting attributes (e.g.
+                    # maxhullvert) and a vertex mesh under <asset> is procedural, both carrying no file to rewrite.
+                    for tag in ("mesh", "model"):
+                        for include_elem in include_root.findall(f".//asset/{tag}[@file]"):
+                            if include_elem.attrib["file"]:
+                                include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
+                    for child in include_root:
+                        document.append(child)
+                    document.remove(elem)
+                    root_parent_stack.append((include_root, include_path))
 
-        # Set absolute asset search directories (omitted meshdir/texturedir inherit assetdir in MuJoCo)
-        assetdir = str(Path(asset_path) / compiler.attrib.get("assetdir", ""))
-        compiler.attrib["assetdir"] = assetdir
-        for name in ("meshdir", "texturedir"):
-            compiler.attrib[name] = (
-                str(Path(asset_path) / compiler.attrib[name]) if name in compiler.attrib else assetdir
-            )
+            # Make sure compiler options are defined
+            compiler = document.find("compiler")
+            if compiler is None:
+                compiler = ET.SubElement(document, "compiler")
 
-        # MuJoCo resolves the path of an attached model against the working directory of the process when the model
-        # attaching it is given as a string
-        for elem in mjcf.findall(".//asset/model[@file]"):
-            elem.attrib["file"] = str(Path(asset_path) / elem.attrib["file"])
+            # Set absolute asset search directories (omitted meshdir/texturedir inherit assetdir in MuJoCo)
+            assetdir = str(Path(document_dir) / compiler.attrib.get("assetdir", ""))
+            compiler.attrib["assetdir"] = assetdir
+            for name in ("meshdir", "texturedir"):
+                compiler.attrib[name] = (
+                    str(Path(document_dir) / compiler.attrib[name]) if name in compiler.attrib else assetdir
+                )
 
-        # MuJoCo records the path of a mesh file as the model states it, relative to the meshdir. Resolving it against
-        # the meshdir as MuJoCo does lets each geom record the file it is loaded from (see 'mu.MjcfAsset').
-        for elem in mjcf.findall(".//asset/mesh[@file]"):
-            if elem.attrib["file"]:
-                elem.attrib["file"] = str(Path(compiler.attrib["meshdir"]) / elem.attrib["file"])
+            # MuJoCo records the path of a mesh file as the model states it, relative to the meshdir. Resolving it
+            # against the meshdir as MuJoCo does lets each geom record the file it is loaded from (see 'mu.MjcfAsset').
+            for elem in document.findall(".//asset/mesh[@file]"):
+                if elem.attrib["file"]:
+                    elem.attrib["file"] = str(Path(compiler.attrib["meshdir"]) / elem.attrib["file"])
 
-        # Set default constraint solver time constant.
-        # Note that these default options are ignored when parsing URDF files.
-        default = mjcf.find("default")
-        if default is None:
-            default = ET.SubElement(mjcf, "default")
-        for group_name, params_name in (
-            ("geom", ("solref",)),
-            ("joint", ("solreflimit", "solreffriction")),
-            ("equality", ("solref",)),
-        ):
-            group = default.find(group_name)
-            if group is None:
-                group = ET.SubElement(default, group_name)
-            for param_name in params_name:
-                # 0.0 cannot be used because it is considered as an error, so that it will fallback to the original
-                # default value...
-                group.attrib.setdefault(param_name, str(MIN_TIMECONST))
+            # Set default constraint solver time constant.
+            # Note that these default options are ignored when parsing URDF files.
+            default = document.find("default")
+            if default is None:
+                default = ET.SubElement(document, "default")
+            for group_name, params_name in (
+                ("geom", ("solref",)),
+                ("joint", ("solreflimit", "solreffriction")),
+                ("equality", ("solref",)),
+            ):
+                group = default.find(group_name)
+                if group is None:
+                    group = ET.SubElement(default, group_name)
+                for param_name in params_name:
+                    # 0.0 cannot be used because it is considered as an error, so that it will fallback to the original
+                    # default value...
+                    group.attrib.setdefault(param_name, str(MIN_TIMECONST))
+
+            for elem in document.findall(".//asset/model[@file]"):
+                model_path = Path(document_dir) / elem.attrib["file"]
+                elem.attrib["file"] = str(model_path)
+                if str(model_path) not in attached_models:
+                    model_root = ET.parse(model_path).getroot()
+                    attached_models[str(model_path)] = model_root
+                    if model_root.tag == "mujoco":
+                        documents.append((model_root, model_path.parent))
 
         # Must pre-process URDF to overwrite default Mujoco compile flags
         if is_urdf_file:
+            compiler = mjcf.find("compiler")
             robot = urdfpy.URDF._from_xml(root, root, asset_path)
 
             # Merge fixed links if requested
@@ -205,7 +218,9 @@ def build_model(
         with open(os.devnull, "w") as stderr, redirect_libc_stderr(stderr):
             # Parse updated URDF file as a string
             data = ET.tostring(root, encoding="utf8")
-            spec = mujoco.MjSpec.from_string(data)
+            spec = mujoco.MjSpec.from_string(
+                data, include={path: ET.tostring(model_root) for path, model_root in attached_models.items()}
+            )
 
             # Drop ground planes authored directly under the worldbody so a model that embeds its own floor can be
             # loaded into a scene that already provides a ground. Removing the source geoms before compilation leaves
@@ -232,6 +247,19 @@ def build_model(
                     geom.userdata = (geom.density, geom.mass)
 
             mj = spec.compile()
+
+            # Two values of opposite signs mix the two forms of 'solref' (see 'gu.func_sol_stiffness_damping'). MuJoCo
+            # replaces such a pair by its own default at every step.
+            is_solref_mixed = False
+            for solref in (mj.geom_solref, mj.jnt_solref, mj.dof_solref, mj.eq_solref):
+                mixed_mask = (solref[:, 0] > 0.0) != (solref[:, 1] > 0.0)
+                solref[mixed_mask] = (0.02, 1.0)
+                is_solref_mixed |= mixed_mask.any()
+            if is_solref_mixed:
+                gs.logger.warning(
+                    "(MJCF) The model states a 'solref' whose two values have opposite signs. The default of MuJoCo "
+                    "(0.02 1) is used instead."
+                )
 
             # Special treatment for URDF
             if is_urdf_file:
@@ -290,6 +318,13 @@ def parse_xml(morph, surface, rigid_options=None):
     # Parse all geometries grouped by parent joint (or world)
     links_g_infos = parse_geoms(mj, morph.scale, surface, file)
 
+    # Every link of an MJCF states its inertial, so the density and the mass of its geoms only serve to recompute it.
+    # Leaving them out otherwise lets geoms that differ by nothing else fuse in post-processing.
+    if not morph.recompute_inertia:
+        for g_info in chain.from_iterable(links_g_infos):
+            g_info.pop("density", None)
+            g_info.pop("mass", None)
+
     # Parse all bodies (links and joints)
     l_infos, links_j_infos = parse_links(mj, morph.scale)
 
@@ -309,15 +344,40 @@ def parse_xml(morph, surface, rigid_options=None):
     is_frictionloss = mj.dof_frictionloss > 0.0
     joints_sol_params = np.concatenate((mj.jnt_solref, mj.jnt_solimp), axis=-1)
     dofs_sol_params = np.concatenate((mj.dof_solref, mj.dof_solimp), axis=-1)
-    is_gravcomp_actuated = mj.jnt_actgravcomp & (mj.body_gravcomp[mj.jnt_bodyid] > 0.0)
+    # A joint carries the compensation of its whole subtree. Every parent precedes its children.
+    has_bodies_gravcomp = np.abs(mj.body_gravcomp) > 0.0
+    for i_l in range(mj.nbody - 1, 0, -1):
+        has_bodies_gravcomp[mj.body_parentid[i_l]] |= has_bodies_gravcomp[i_l]
+    is_actuators_supported = mj.actuator_trntype == mujoco.mjtTrn.mjTRN_JOINT
+    # The two frames in which a joint transmission may state its gear coincide on a single axis alone
+    in_parent_mask = mj.actuator_trntype == mujoco.mjtTrn.mjTRN_JOINTINPARENT
+    is_actuators_supported[in_parent_mask] = np.isin(
+        mj.jnt_type[mj.actuator_trnid[in_parent_mask, 0]], (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE)
+    )
+    tendon_mask = mj.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON
+    is_actuators_supported[tendon_mask] = (
+        mj.wrap_type[mj.tendon_adr[mj.actuator_trnid[tendon_mask, 0]]] == mujoco.mjtWrap.mjWRAP_JOINT
+    )
+    ignored_flags = (
+        mujoco.mjtDisableBit.mjDSBL_CONSTRAINT
+        | mujoco.mjtDisableBit.mjDSBL_EQUALITY
+        | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
+        | mujoco.mjtDisableBit.mjDSBL_LIMIT
+        | mujoco.mjtDisableBit.mjDSBL_CONTACT
+        | mujoco.mjtDisableBit.mjDSBL_SPRING
+        | mujoco.mjtDisableBit.mjDSBL_DAMPER
+        | mujoco.mjtDisableBit.mjDSBL_GRAVITY
+        | mujoco.mjtDisableBit.mjDSBL_CLAMPCTRL
+        | mujoco.mjtDisableBit.mjDSBL_ACTUATION
+    )
     ignored_features = {
         "contact pairs": mj.npair > 0,
-        "contact margin and gap": (mj.geom_margin > 0.0).any() or (mj.geom_gap > 0.0).any(),
+        "contact margin and gap": mj.geom_margin.any() or mj.geom_gap.any(),
         "limits of ball joints": (mj.jnt_limited & (mj.jnt_type == mujoco.mjtJoint.mjJNT_BALL)).any(),
         "solver parameters of joint friction": not np.allclose(
             dofs_sol_params[is_frictionloss], joints_sol_params[mj.dof_jntid[is_frictionloss]]
         ),
-        "gravity compensation through the actuators": is_gravcomp_actuated.any(),
+        "gravity compensation through the actuators": (mj.jnt_actgravcomp & has_bodies_gravcomp[mj.jnt_bodyid]).any(),
         "springs, dampers, armature, friction and limits of tendons": any(
             tendons_value.any()
             for tendons_value in (
@@ -326,14 +386,20 @@ def parse_xml(morph, surface, rigid_options=None):
                 mj.tendon_armature,
                 mj.tendon_frictionloss,
                 mj.tendon_limited,
+                mj.tendon_actfrclimited,
             )
         ),
-        "actuators on anything but joints and tendons": not np.isin(
-            mj.actuator_trntype,
-            (mujoco.mjtTrn.mjTRN_JOINT, mujoco.mjtTrn.mjTRN_JOINTINPARENT, mujoco.mjtTrn.mjTRN_TENDON),
-        ).all(),
+        "actuators on anything but joints and fixed tendons, or in the parent frame of a ball or free joint": not (
+            is_actuators_supported.all()
+        ),
+        "disabled actuator groups": mj.opt.disableactuator > 0,
         "fluid forces": mj.opt.density > 0.0 or mj.opt.viscosity > 0.0,
         "flexible bodies": mj.nflex > 0,
+        "mocap bodies": mj.nmocap > 0,
+        "gravity": not np.allclose(mj.opt.gravity, (0.0, 0.0, -9.81)),
+        "flags disabling a part of the dynamics": mj.opt.disableflags & ignored_flags > 0,
+        "override of the contact parameters": mj.opt.enableflags & mujoco.mjtEnableBit.mjENBL_OVERRIDE > 0,
+        "reflectance of materials": mj.mat_reflectance.any(),
     }
     if mujoco.mj_version() >= MJ_VERSION_ACTUATOR_PASSIVE:
         ignored_features |= {
@@ -354,13 +420,18 @@ def parse_xml(morph, surface, rigid_options=None):
         gs.logger.warning(f"(MJCF) The model states features that are ignored: {', '.join(ignored_features_name)}.")
 
     # Friction features the model declares but the rigid options leave disabled parse to inert values; warn so their
-    # absence in the simulation is no surprise. rigid_options is None on the secondary URDF parse, whose compiled
-    # model only carries MuJoCo defaults.
-    if rigid_options is not None:
+    # absence in the simulation is no surprise. A kinematic entity has no contact, and the secondary URDF parse gives no
+    # options since its compiled model only carries MuJoCo defaults.
+    if isinstance(rigid_options, gs.options.RigidOptions):
         if mj.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC and rigid_options.friction_cone != gs.friction_cone.elliptic:
             gs.logger.warning(
                 "(MJCF) The model declares the elliptic friction cone; set 'friction_cone' to "
                 "'gs.friction_cone.elliptic' to honor it."
+            )
+        if rigid_options.impratio is None and not np.allclose(mj.opt.impratio, 1.0):
+            gs.logger.info(
+                f"(MJCF) The model declares a friction-to-normal impedance ratio of {mj.opt.impratio:0.6g}; set "
+                "'impratio' to honor it."
             )
         geoms_max_condim = mj.geom_condim.max() if mj.ngeom else 3
         if geoms_max_condim >= 4 and not rigid_options.enable_torsional_friction:
@@ -515,34 +586,35 @@ def parse_link(mj, i_l, scale):
         if i_j != -1:
             trn_types = [mujoco.mjtTrn.mjTRN_JOINT]
             if n_dofs == 1:
-                # The two frames in which a joint transmission may state its gear coincide on a single axis
                 trn_types.append(mujoco.mjtTrn.mjTRN_JOINTINPARENT)
             joint_mask = (mj.actuator_trnid[:, 0] == i_j) & np.isin(mj.actuator_trntype, trn_types)
             for i_a in np.flatnonzero(joint_mask):
                 gear = mj.actuator_gear[i_a, :n_dofs]
                 transmissions.append((i_a, gear, gear))
-            wraps_idx = np.flatnonzero((mj.wrap_type == mujoco.mjtWrap.mjWRAP_JOINT) & (mj.wrap_objid == i_j))
-            for i_w in wraps_idx:
-                i_t = bisect_right(np.cumsum(mj.tendon_num), i_w)
-                tendon_mask = (mj.actuator_trnid[:, 0] == i_t) & (mj.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON)
-                if not tendon_mask.any():
+            for i_a in np.flatnonzero(mj.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON):
+                i_t = mj.actuator_trnid[i_a, 0]
+                wraps = slice(mj.tendon_adr[i_t], mj.tendon_adr[i_t] + mj.tendon_num[i_t])
+                if i_j not in mj.wrap_objid[wraps][mj.wrap_type[wraps] == mujoco.mjtWrap.mjWRAP_JOINT]:
                     continue
                 # The joints of a tendon are assumed to move together, each by the same displacement along its own
                 # coefficient, so that the length of the tendon follows from the position of any of them. It is exact
-                # for a single joint, and for the usual gripper whose fingers an equality or the symmetry ties.
-                wraps_start = mj.tendon_adr[i_t]
-                coefs = mj.wrap_prm[wraps_start : wraps_start + mj.tendon_num[i_t]]
+                # for a single joint, and for joints that an equality or the symmetry of a gripper keeps so. A tendon
+                # may list a joint several times.
+                joints_idx, coefs_joint_idx = np.unique(mj.wrap_objid[wraps], return_inverse=True)
+                coefs = np.bincount(coefs_joint_idx, weights=mj.wrap_prm[wraps])
+                coef = coefs[joints_idx == i_j]
                 if len(coefs) > 1:
                     gs.logger.warning(f"(MJCF) Approximating tendon by joint actuator for `{j_info['name']}`")
-                coef = mj.wrap_prm[i_w]
-                for i_a in np.flatnonzero(tendon_mask):
-                    gear = mj.actuator_gear[i_a, :1]
-                    transmissions.append((i_a, gear * coef, gear * np.sign(coef) * np.abs(coefs).sum()))
+                gear = mj.actuator_gear[i_a, :1]
+                transmissions.append((i_a, gear * coef, gear * np.sign(coef) * np.abs(coefs).sum()))
 
         # An actuator whose force is no affine function of its control and its state is left out, since its parameters
         # mean nothing in the model above
         actuators = []
         for i_a, moment, lever in transmissions:
+            # An actuator that applies no force must not take the target of the joint from another one
+            if not moment.any():
+                continue
             gaintype, biastype = mujoco.mjtGain(mj.actuator_gaintype[i_a]), mujoco.mjtBias(mj.actuator_biastype[i_a])
             if gaintype != mujoco.mjtGain.mjGAIN_FIXED or biastype not in (
                 mujoco.mjtBias.mjBIAS_NONE,
@@ -555,64 +627,67 @@ def parse_link(mj, i_l, scale):
                 continue
             if mj.actuator_dyntype[i_a] != mujoco.mjtDyn.mjDYN_NONE:
                 gs.logger.warning(
-                    f"(MJCF) Internal dynamics of actuator '{mj.actuator(i_a).name}' ignored: its control applies "
-                    "without delay."
+                    f"(MJCF) Internal dynamics of actuator '{mj.actuator(i_a).name}' ignored: its control is used "
+                    "directly as its activation."
                 )
             if n_dofs > 1 and biastype == mujoco.mjtBias.mjBIAS_AFFINE:
                 gs.logger.warning(
                     f"(MJCF) The feedback of actuator '{mj.actuator(i_a).name}' applies on each axis of joint "
-                    f"'{j_info['name']}' separately."
+                    f"'{j_info['name']}' separately, a rotation being measured by its Euler angles."
                 )
             actuators.append((i_a, moment, lever))
         if not actuators and gs_type not in (gs.JOINT_TYPE.FIXED, gs.JOINT_TYPE.FREE):
             gs.logger.debug(f"(MJCF) No actuator found for joint `{j_info['name']}`")
 
+        # The length of an actuator on a free joint is constant, so its position feedback is a constant force
+        has_pos_feedback = (np.abs(mj.actuator_biasprm[:, 1]) >= mujoco.mjMINVAL) & (gs_type != gs.JOINT_TYPE.FREE)
+
         # A joint takes a single target, that of its position feedback when it has one. The feedback of the other
         # actuators still applies, as under a control of zero.
-        actuators.sort(key=lambda actuator: np.abs(mj.actuator_biasprm[actuator[0], 1]) < mujoco.mjMINVAL)
+        actuators.sort(key=lambda actuator: not has_pos_feedback[actuator[0]])
         if len(actuators) > 1:
             gs.logger.warning(
                 f"(MJCF) Joint '{j_info['name']}' has {len(actuators)} actuators. A position target drives "
-                f"'{mj.actuator(actuators[0][0]).name}' alone, with the control of the others at zero, and "
-                "the force of the joint is clamped to the sum of their ranges."
+                f"'{mj.actuator(actuators[0][0]).name}' alone, with the control of the others at zero (or at the bound "
+                "of their control range closest to it), and the force of the joint is clamped to the sum of their "
+                "ranges."
             )
 
         # The bounds on the actuator force of the joint compose in the order MuJoCo clamps: a motor's control range,
         # the actuator's own force range, both through the transmission, and then, once the actuators are summed, the
         # joint-level 'actuatorfrcrange' clamping whatever drives the joint. An axis without actuator is unbounded.
-        dofs_is_driven = np.zeros((n_dofs,), dtype=np.bool_)
-        for _, moment, _ in actuators:
-            dofs_is_driven |= np.abs(moment) > 0.0
-        dofs_force_range = np.where(dofs_is_driven[:, None], 0.0, [-np.inf, np.inf])
+        is_driven = np.any([np.abs(moment) > 0.0 for _, moment, _ in actuators], axis=0)
+        dofs_force_range = np.where(np.broadcast_to(is_driven, (n_dofs,))[:, None], 0.0, [-np.inf, np.inf])
+        length_scale = scale if gs_type == gs.JOINT_TYPE.PRISMATIC else 1.0
         for i, (i_a, moment, lever) in enumerate(actuators):
-            gain = moment * mj.actuator_gainprm[i_a, 0]
+            gain, bias = mj.actuator_gainprm[i_a, 0], mj.actuator_biasprm[i_a, :3].copy()
+            ctrl_range = mj.actuator_ctrlrange[i_a] if mj.actuator_ctrllimited[i_a] else np.array([-np.inf, np.inf])
             is_motor = mj.actuator_biastype[i_a] == mujoco.mjtBias.mjBIAS_NONE
-            has_pos_feedback = np.abs(mj.actuator_biasprm[i_a, 1]) >= mujoco.mjMINVAL
+            if is_motor:
+                bias[:] = 0.0
+            # Positions and position targets are relative to the neutral position of the joint, and the length and the
+            # control of the actuator are absolute.
+            length0 = mj.actuator_length0[i_a]
+            bias[0] += bias[1] * length0 * length_scale
+            if not has_pos_feedback[i_a]:
+                bias[1] = 0.0
             if i == 0:
-                j_info["dofs_act_gain"][:] = gain * scale**3
-            if not is_motor:
-                bias = moment[:, None] * mj.actuator_biasprm[i_a, :3]
-                bias[:, 1:] *= lever[:, None]
-                if n_dofs == 1 and has_pos_feedback:
-                    # Positions and position targets are relative to the neutral position of the joint, and the length
-                    # and the control of the actuator are absolute.
-                    qpos0 = j_info["init_qpos"][0]
-                    bias[:, 0] += bias[:, 1] * qpos0
-                    if i == 0:
-                        bias[:, 0] += gain * lever * qpos0
-                j_info["dofs_act_bias"] += bias * scale**3
-                if i == 0 and mj.actuator_ctrllimited[i_a]:
-                    ctrl_range = np.tile(mj.actuator_ctrlrange[i_a], (n_dofs, 1))
-                    if n_dofs == 1 and has_pos_feedback:
-                        ctrl_range -= lever * mj.qpos0[mj_qpos_offset]
-                    if gs_type == gs.JOINT_TYPE.PRISMATIC:
-                        ctrl_range *= scale
-                    j_info["dofs_ctrl_range"] = ctrl_range
+                j_info["dofs_act_gain"][:] = moment * gain * scale**3
+                if has_pos_feedback[i_a]:
+                    bias[0] += gain * length0 * length_scale
+                    ctrl_range = ctrl_range - length0
+                if not is_motor:
+                    j_info["dofs_ctrl_range"][:] = ctrl_range * length_scale
+            else:
+                bias[0] += gain * np.clip(0.0, *ctrl_range) * (length_scale if has_pos_feedback[i_a] else 1.0)
+            dofs_bias = moment[:, None] * bias
+            dofs_bias[:, 1:] *= lever[:, None]
+            j_info["dofs_act_bias"] += dofs_bias * scale**3
 
             force_range = np.array([-np.inf, np.inf])
             if is_motor and mj.actuator_ctrllimited[i_a]:
                 # A negative gain swaps the bounds
-                force_range = np.sort(mj.actuator_gainprm[i_a, 0] * mj.actuator_ctrlrange[i_a])
+                force_range = np.sort(gain * ctrl_range)
             if mj.actuator_forcelimited[i_a]:
                 # Clamping the bounds themselves composes the clamps: overlapping ranges intersect, and a range lying
                 # past the previous one collapses the force onto its nearest bound, as clamping twice does.
@@ -885,16 +960,13 @@ def parse_geom(
         "group": mj_geom.group[0],
         "data": geom_data,
         "friction": mj_geom.friction[0],
-        # A contact takes the larger condim of its geoms, so that a geom of condim 1 slides freely on its like alone
-        "is_frictionless": mj_geom.condim[0] == 1,
-        # MuJoCo only applies torsional friction from condim 4 and rolling friction from condim 6 onward, and the
-        # friction vector carries its defaults on every geom regardless, so the coefficients of a lower-condim geom
-        # must parse as inert or the geom would resist spin or rolling that MuJoCo leaves free.
-        "friction_torsional": mj_geom.friction[1] if mj_geom.condim[0] >= 4 else 0.0,
-        "friction_rolling": mj_geom.friction[2] if mj_geom.condim[0] >= 6 else 0.0,
+        # The coefficients apply or not depending on the condim of the contact, which the other geom may raise
+        "condim": int(mj_geom.condim[0]),
+        "friction_torsional": mj_geom.friction[1],
+        "friction_rolling": mj_geom.friction[2],
         "sol_params": np.concatenate((mj_geom.solref, mj_geom.solimp)),
         "priority": int(mj_geom.priority[0]),
-        # MuJoCo raises both weights to this minimum too, which gives two null weights the plain average
+        # A positive minimum gives two null weights the plain average
         "solmix": max(mj_geom.solmix[0], mujoco.mjMINVAL),
     }
     # A URDF states neither the density nor the mass of its geoms. A stated mass prevails over the density.

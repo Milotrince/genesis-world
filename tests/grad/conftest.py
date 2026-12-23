@@ -551,7 +551,7 @@ def grad_free_with_hinge_ball_slide():
     ET.SubElement(chassis, "geom", type="box", size="0.1 0.1 0.1", contype="0", conaffinity="0")
     _add_hinge_arm(chassis, "hinge_arm", "0.1 0 0")
     for name, pos, joint_kwargs in (
-        ("ball_arm", "-0.1 0 0", {"type": "ball"}),
+        ("ball_arm", "-0.1 0 0", {"type": "ball", "stiffness": "2.0"}),
         ("slide_arm", "0 0.1 0", {"type": "slide", "axis": "0 1 0"}),
     ):
         arm = ET.SubElement(chassis, "body", name=name, pos=pos)
@@ -592,6 +592,28 @@ def grad_slider_limit():
     )
     ET.SubElement(body, "inertial", pos="0 0 0", mass="1.0", diaginertia="1.0 1.0 1.0")
     ET.SubElement(body, "geom", type="box", size="0.25 0.25 0.1", contype="0", conaffinity="0")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
+def grad_slider_limit_margin():
+    # The margin leaves the joint past both of its limits at once, whose stiffness and damping are stated directly
+    mjcf = ET.Element("mujoco", model="slider_limit_margin")
+    body = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="cart")
+    ET.SubElement(
+        body,
+        "joint",
+        name="slider",
+        type="slide",
+        axis="1 0 0",
+        range="-0.5 0.5",
+        margin="1.0",
+        solreflimit="-40 -10",
+        solimplimit="0.5 0.9 1.5",
+        stiffness="5",
+        springref="0.2",
+    )
+    ET.SubElement(body, "geom", type="box", size="0.25 0.25 0.1", mass="1", contype="0", conaffinity="0")
     return ET.tostring(mjcf, encoding="unicode")
 
 

@@ -591,21 +591,19 @@ def func_set_contact(
     weight_a = solmix_a / (solmix_a + dyn_info.geoms.solmix[i_gb])
 
     # The geom of higher priority alone gives the parameters of the contact. A null friction of the other one leaves the
-    # maximum below to the former. Otherwise, a contact is frictionless when both of its geoms are.
+    # maximum below to the former.
     priority_a = dyn_info.geoms.priority[i_ga]
     priority_b = dyn_info.geoms.priority[i_gb]
-    is_frictionless_a = dyn_info.geoms.is_frictionless[i_ga]
-    is_frictionless_b = dyn_info.geoms.is_frictionless[i_gb]
-    is_frictionless = is_frictionless_a and is_frictionless_b
+    condim = qd.max(dyn_info.geoms.condim[i_ga], dyn_info.geoms.condim[i_gb])
     is_direct = priority_a == priority_b and qd.min(sol_params_a[0], sol_params_b[0]) < 0.0
     if priority_a > priority_b:
         weight_a = 1.0
         friction_ratio_b = 0.0
-        is_frictionless = is_frictionless_a
+        condim = dyn_info.geoms.condim[i_ga]
     elif priority_a < priority_b:
         weight_a = 0.0
         friction_ratio_a = 0.0
-        is_frictionless = is_frictionless_b
+        condim = dyn_info.geoms.condim[i_gb]
 
     friction_a = dyn_info.geoms.friction[i_ga] * friction_ratio_a
     friction_b = dyn_info.geoms.friction[i_gb] * friction_ratio_b
@@ -627,12 +625,13 @@ def func_set_contact(
     collider_state.contact_data.normal[i_c, i_b] = normal
     collider_state.contact_data.pos[i_c, i_b] = contact_pos
     collider_state.contact_data.penetration[i_c, i_b] = penetration
-    friction = qd.max(friction_a, friction_b)
-    if is_frictionless:
-        friction = 0.0
+    # Condims from which each coefficient applies (see RigidGeomDescription)
+    friction = qd.max(friction_a, friction_b) if condim >= 3 else 0.0
+    friction_torsional = qd.max(friction_torsional_a, friction_torsional_b) if condim >= 4 else 0.0
+    friction_rolling = qd.max(friction_rolling_a, friction_rolling_b) if condim >= 6 else 0.0
     collider_state.contact_data.friction[i_c, i_b] = friction
-    collider_state.contact_data.friction_torsional[i_c, i_b] = qd.max(friction_torsional_a, friction_torsional_b)
-    collider_state.contact_data.friction_rolling[i_c, i_b] = qd.max(friction_rolling_a, friction_rolling_b)
+    collider_state.contact_data.friction_torsional[i_c, i_b] = friction_torsional
+    collider_state.contact_data.friction_rolling[i_c, i_b] = friction_rolling
     sol_params = weight_a * sol_params_a + (1.0 - weight_a) * sol_params_b
     if is_direct:
         # A stiffness and a time constant have no meaningful average (see func_sol_stiffness_damping). The minimum keeps

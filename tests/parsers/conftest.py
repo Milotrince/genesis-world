@@ -776,63 +776,6 @@ def two_tori_mjcfs(asset_tmp_path):
 
 
 @pytest.fixture
-def material_mjcf(tmp_path):
-    """Generate an MJCF model with materials and geom-level colors."""
-    mjcf = ET.Element("mujoco", model="materials")
-    default = ET.SubElement(mjcf, "default")
-    ET.SubElement(default, "joint", armature="0.0")
-
-    # Define materials with different properties (at top level, not in default)
-    asset = ET.SubElement(mjcf, "asset")
-    ET.SubElement(
-        asset,
-        "material",
-        name="red_material",
-        rgba="1.0 0.0 0.0 0.6",
-        specular="0.5",
-        shininess="0.3",
-    )
-
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    floor = ET.SubElement(worldbody, "body", name="/worldbody/floor")
-    ET.SubElement(floor, "geom", type="plane", pos="0. 0. 0.", size="40. 40. 40.")
-
-    # Box with red material (material-level rgba)
-    box1 = ET.SubElement(worldbody, "body", name="/worldbody/box1", pos="-0.3 0. 0.3")
-    ET.SubElement(
-        box1,
-        "geom",
-        type="box",
-        size="0.2 0.2 0.2",
-        pos="0. 0. 0.",
-        material="red_material",
-        contype="0",
-        conaffinity="0",
-    )
-    ET.SubElement(box1, "joint", name="/worldbody/box1_joint", type="free")
-
-    # Box with geom-level rgba (no material, tests geom-level color)
-    box2 = ET.SubElement(worldbody, "body", name="/worldbody/box2", pos="0.0 0. 0.6")
-    ET.SubElement(
-        box2,
-        "geom",
-        type="box",
-        size="0.2 0.2 0.2",
-        pos="0. 0. 0.",
-        rgba="0.0 1.0 0.0 1.0",
-        contype="0",
-        conaffinity="0",
-    )
-    ET.SubElement(box2, "joint", name="/worldbody/box2_joint", type="free")
-
-    # Write to temporary file
-    xml_tree = ET.ElementTree(mjcf)
-    file_path = str(tmp_path / "material_mjcf.xml")
-    xml_tree.write(file_path, encoding="utf-8", xml_declaration=True)
-    return file_path
-
-
-@pytest.fixture
 def normals_mjcf(tmp_path):
     # MuJoCo packs vertices and normals in separately-addressed blocks. The first mesh has a different number of
     # vertices than normals (a flat-shaded bipyramid: shared positions, per-face normals), which shifts the second
