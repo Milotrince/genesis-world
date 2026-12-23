@@ -583,12 +583,36 @@ def func_set_contact(
     Set the contact data for the contact [i_c]. This is used for the backward pass, which parallelizes over the entire
     contact data, and for the split narrowphase multi-contact writes.
     """
-    friction_a = dyn_info.geoms.friction[i_ga] * dyn_state.geoms.friction_ratio[i_ga, i_b]
-    friction_b = dyn_info.geoms.friction[i_gb] * dyn_state.geoms.friction_ratio[i_gb, i_b]
-    friction_torsional_a = dyn_info.geoms.friction_torsional[i_ga] * dyn_state.geoms.friction_ratio[i_ga, i_b]
-    friction_torsional_b = dyn_info.geoms.friction_torsional[i_gb] * dyn_state.geoms.friction_ratio[i_gb, i_b]
-    friction_rolling_a = dyn_info.geoms.friction_rolling[i_ga] * dyn_state.geoms.friction_ratio[i_ga, i_b]
-    friction_rolling_b = dyn_info.geoms.friction_rolling[i_gb] * dyn_state.geoms.friction_ratio[i_gb, i_b]
+    sol_params_a = dyn_info.geoms.sol_params[i_ga]
+    sol_params_b = dyn_info.geoms.sol_params[i_gb]
+    friction_ratio_a = dyn_state.geoms.friction_ratio[i_ga, i_b]
+    friction_ratio_b = dyn_state.geoms.friction_ratio[i_gb, i_b]
+    solmix_a = dyn_info.geoms.solmix[i_ga]
+    weight_a = solmix_a / (solmix_a + dyn_info.geoms.solmix[i_gb])
+
+    # The geom of higher priority alone gives the parameters of the contact. A null friction of the other one leaves the
+    # maximum below to the former. Otherwise, a contact is frictionless when both of its geoms are.
+    priority_a = dyn_info.geoms.priority[i_ga]
+    priority_b = dyn_info.geoms.priority[i_gb]
+    is_frictionless_a = dyn_info.geoms.is_frictionless[i_ga]
+    is_frictionless_b = dyn_info.geoms.is_frictionless[i_gb]
+    is_frictionless = is_frictionless_a and is_frictionless_b
+    is_direct = priority_a == priority_b and qd.min(sol_params_a[0], sol_params_b[0]) < 0.0
+    if priority_a > priority_b:
+        weight_a = 1.0
+        friction_ratio_b = 0.0
+        is_frictionless = is_frictionless_a
+    elif priority_a < priority_b:
+        weight_a = 0.0
+        friction_ratio_a = 0.0
+        is_frictionless = is_frictionless_b
+
+    friction_a = dyn_info.geoms.friction[i_ga] * friction_ratio_a
+    friction_b = dyn_info.geoms.friction[i_gb] * friction_ratio_b
+    friction_torsional_a = dyn_info.geoms.friction_torsional[i_ga] * friction_ratio_a
+    friction_torsional_b = dyn_info.geoms.friction_torsional[i_gb] * friction_ratio_b
+    friction_rolling_a = dyn_info.geoms.friction_rolling[i_ga] * friction_ratio_a
+    friction_rolling_b = dyn_info.geoms.friction_rolling[i_gb] * friction_ratio_b
 
     # Every contact the solver sees is written here, so a non-finite position, normal or penetration is flagged here
     # rather than several stages later as a force gone wrong. Flagged rather than dropped: a missing contact lets
@@ -603,13 +627,22 @@ def func_set_contact(
     collider_state.contact_data.normal[i_c, i_b] = normal
     collider_state.contact_data.pos[i_c, i_b] = contact_pos
     collider_state.contact_data.penetration[i_c, i_b] = penetration
-    collider_state.contact_data.friction[i_c, i_b] = qd.max(friction_a, friction_b)
+    friction = qd.max(friction_a, friction_b)
+    if is_frictionless:
+        friction = 0.0
+    collider_state.contact_data.friction[i_c, i_b] = friction
     collider_state.contact_data.friction_torsional[i_c, i_b] = qd.max(friction_torsional_a, friction_torsional_b)
     collider_state.contact_data.friction_rolling[i_c, i_b] = qd.max(friction_rolling_a, friction_rolling_b)
-    # The constraint time constant is floored on the mixed value rather than on each geom's own (see the geom
-    # sanitize site in rigid_solver.py); 2.0 is TIME_CONSTANT_SAFETY_FACTOR (rigid_solver.py).
-    sol_params = 0.5 * (dyn_info.geoms.sol_params[i_ga] + dyn_info.geoms.sol_params[i_gb])
-    sol_params[0] = qd.max(sol_params[0], 2.0 * rigid_info.substep_dt[None])
+    sol_params = weight_a * sol_params_a + (1.0 - weight_a) * sol_params_b
+    if is_direct:
+        # A stiffness and a time constant have no meaningful average (see func_sol_stiffness_damping). The minimum keeps
+        # the stiffness and the damping, stored negative, over a time constant, and the larger of two stiffnesses.
+        sol_params[0] = qd.min(sol_params_a[0], sol_params_b[0])
+        sol_params[1] = qd.min(sol_params_a[1], sol_params_b[1])
+    if sol_params[0] >= 0.0:
+        # The constraint time constant is floored on the mixed value rather than on each geom's own (see the geom
+        # sanitize site in rigid_solver.py); 2.0 is TIME_CONSTANT_SAFETY_FACTOR (rigid_solver.py).
+        sol_params[0] = qd.max(sol_params[0], 2.0 * rigid_info.substep_dt[None])
     collider_state.contact_data.sol_params[i_c, i_b] = sol_params
     collider_state.contact_data.link_a_idx[i_c, i_b] = dyn_info.geoms.link_idx[i_ga]
     collider_state.contact_data.link_b_idx[i_c, i_b] = dyn_info.geoms.link_idx[i_gb]

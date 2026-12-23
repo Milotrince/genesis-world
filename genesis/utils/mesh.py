@@ -60,6 +60,8 @@ FUSE_MAX_GAP_ATOL = 1e-3
 # Distance under which a point counts as lying on a convex hull, relative to the largest coordinate of the points about
 # their mean. Far above the rounding of double precision, and far below that of single precision.
 HULL_RTOL = 1e-10
+# The scalars only an asset states on a collision geom, on top of the fields of 'gs.options.Geom'
+ASSET_GEOM_FIELDS = ("density", "is_frictionless", "priority", "solmix")
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
 # Bumped when the particles sampled for a fixed key change or when the layout of an entry does: forces a cache miss on
@@ -1838,7 +1840,7 @@ def postprocess_collision_geoms(
             int(g_info.get("conaffinity", 0)),
             *(
                 float("nan") if g_info.get(name) is None else float(g_info[name])
-                for name in (*gs.options.Geom.model_fields, "density")
+                for name in (*gs.options.Geom.model_fields, *ASSET_GEOM_FIELDS)
             ),
             np.zeros(0) if sol_params is None else np.ascontiguousarray(sol_params, dtype=np.float64),
             np.ascontiguousarray(g_info.get("pos", gu.zero_pos()), dtype=np.float64),
@@ -2169,7 +2171,14 @@ def _postprocess_collision_geoms_impl(
                             # A fused mesh carries one value of each quantity a geom takes from its asset or a
                             # patch (see 'gs.options.Geom'), so geoms differing in any stay separate. A
                             # quantity left unset, or given as None, compares as missing.
-                            for name in (*gs.options.Geom.model_fields, "density", "sol_params")
+                            for name in (
+                                *gs.options.Geom.model_fields,
+                                "density",
+                                "is_frictionless",
+                                "priority",
+                                "solmix",
+                                "sol_params",
+                            )
                         )
                     ):
                         fusion_group.append(i)

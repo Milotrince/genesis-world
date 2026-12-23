@@ -1,3 +1,4 @@
+import copy
 import math
 import os
 import xml.etree.ElementTree as ET
@@ -90,7 +91,17 @@ def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh):
 
 
 @pytest.mark.required
-def test_mjcf_exclude_ground_plane(box_plan):
+@pytest.mark.parametrize("is_type_from_class", [False, True])
+def test_mjcf_exclude_ground_plane(is_type_from_class, box_plan):
+    if is_type_from_class:
+        box_plan = copy.deepcopy(box_plan)
+        plane = box_plan.find("./worldbody/geom[@type='plane']")
+        ET.SubElement(
+            ET.SubElement(box_plan.find("default"), "default", {"class": "ground"}),
+            "geom",
+            type=plane.attrib.pop("type"),
+        )
+        plane.set("class", "ground")
     mjcf = ET.tostring(box_plan, encoding="unicode")
 
     scene = gs.Scene()

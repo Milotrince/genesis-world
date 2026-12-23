@@ -904,6 +904,22 @@ def func_joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vect
 
 
 @qd.func
+def func_sol_stiffness_damping(params):
+    """Return the stiffness and the damping of the reference acceleration of a constraint.
+
+    The first two solver parameters are a time constant and a damping ratio, or, when negative, the opposite of a
+    stiffness and of a damping stated directly.
+    """
+    timeconst, dampratio, dmin, dmax, width, mid, power = params
+    stiffness = -timeconst / dmax**2
+    damping = -dampratio / dmax
+    if timeconst > 0.0:
+        stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+        damping = 2.0 / (dmax * timeconst)
+    return stiffness, damping
+
+
+@qd.func
 def func_imp_aref(params, neg_penetration, vel, pos):
     timeconst, dampratio, dmin, dmax, width, mid, power = params
 
@@ -916,8 +932,7 @@ def func_imp_aref(params, neg_penetration, vel, pos):
     imp = qd.math.clamp(imp, dmin, dmax)
     imp = dmax if imp_x > 1.0 else imp
 
-    damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+    stiffness, damping = func_sol_stiffness_damping(params)
 
     aref = -damping * vel - stiffness * imp * pos
 
@@ -945,8 +960,7 @@ def func_imp_aref_grad(params, neg_penetration):
     imp = qd.math.clamp(imp_raw, dmin, dmax)
     imp = dmax if imp_x > 1.0 else imp
 
-    damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+    stiffness, damping = func_sol_stiffness_damping(params)
 
     d_imp_y_d_x = power * imp_a_coef * imp_x ** (power - 1.0)
     if imp_x >= mid:
@@ -2690,6 +2704,9 @@ def default_solver_params():
     ``dampratio`` yields a stiffer spring (more elastic bounce), while larger values yield a softer, more compliant
     contact. Setting ``dampratio`` to zero is forbidden as it removes the elastic restoring force entirely. Use a
     small positive value (e.g. ``0.01``) with a large ``timeconst`` (e.g. ``1.0``) for nearly undamped elastic contact.
+
+    A negative ``timeconst`` and a negative ``dampratio`` state the stiffness and the damping themselves, with
+    ``k = -timeconst / dmax**2`` and ``b = -dampratio / dmax``. Both take the same form.
 
     The impedance parameters ``(dmin, dmax, width, mid, power)`` control the depth-dependent constraint rigidity.
 
