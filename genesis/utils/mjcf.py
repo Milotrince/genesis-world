@@ -287,7 +287,7 @@ def parse_xml(morph, surface, rigid_options=None):
     # if mj.ntendon:
     #     gs.logger.warning("(MJCF) Tendon not supported")
 
-    # Parse all geometries grouped by parent joint (or world).
+    # Parse all geometries grouped by parent joint (or world)
     links_g_infos = parse_geoms(mj, morph.scale, surface, file)
 
     # Parse all bodies (links and joints)
@@ -306,7 +306,6 @@ def parse_xml(morph, surface, rigid_options=None):
     # Parsing all equality constraints
     eqs_info = parse_equalities(mj, morph.scale)
 
-    # Say once what the model states and the simulation leaves out
     is_frictionloss = mj.dof_frictionloss > 0.0
     joints_sol_params = np.concatenate((mj.jnt_solref, mj.jnt_solimp), axis=-1)
     dofs_sol_params = np.concatenate((mj.dof_solref, mj.dof_solimp), axis=-1)
