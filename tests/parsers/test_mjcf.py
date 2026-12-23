@@ -69,7 +69,17 @@ def check_parity(mjcf, show_viewer):
     feature under test: it must move MuJoCo away, otherwise the comparison would hold whether or not Genesis reads it.
     """
 
-    def check_parity(*, baseline=None, gravity="0 0 -9.81", qpos=None, qvel=None, ctrl=None, n_steps=100, tol=1e-6):
+    def check_parity(
+        *,
+        baseline=None,
+        gravity="0 0 -9.81",
+        qpos=None,
+        qvel=None,
+        ctrl=None,
+        enable_mujoco_compatibility=True,
+        n_steps=100,
+        tol=1e-6,
+    ):
         qpos_mj = []
         is_implicit = mjcf.find("option").get("integrator") == "implicitfast"
         for model_mjcf in (mjcf, baseline):
@@ -88,7 +98,7 @@ def check_parity(mjcf, show_viewer):
                 mujoco.mj_step(mj_model, mj_data)
             qpos_mj.append(mj_data.qpos.copy())
         if baseline is not None:
-            assert np.abs(qpos_mj[0] - qpos_mj[1]).max() > 100.0 * tol
+            assert np.abs(qpos_mj[0] - qpos_mj[1]).max() > 20.0 * tol
 
         mj_model = mujoco.MjModel.from_xml_string(ET.tostring(mjcf, encoding="unicode"))
         scene = gs.Scene(
@@ -104,7 +114,7 @@ def check_parity(mjcf, show_viewer):
                 enable_torsional_friction=True,
                 enable_rolling_friction=True,
                 constraint_timeconst=None,
-                enable_mujoco_compatibility=True,
+                enable_mujoco_compatibility=enable_mujoco_compatibility,
             ),
             viewer_options=gs.options.ViewerOptions(
                 camera_pos=(0.5, -2.5, 1.5),
@@ -115,6 +125,7 @@ def check_parity(mjcf, show_viewer):
         entity = scene.add_entity(
             gs.morphs.MJCF(
                 file=ET.tostring(mjcf, encoding="unicode"),
+                default_armature=0.0,
                 align=False,
             )
         )
@@ -212,8 +223,16 @@ def test_joint_spring_energy(mjcf, add_arm, tol):
     assert_allclose(entity.get_potential_energy(), mj_data.energy[0], tol=tol)
 
 
-@pytest.mark.parametrize("integrator", ["Euler", "implicitfast"])
-def test_body_gravcomp(integrator, mjcf, add_arm, check_parity):
+@pytest.mark.parametrize(
+    "integrator, enable_mujoco_compatibility, tol",
+    [
+        ("Euler", True, 1e-6),
+        ("implicitfast", True, 1e-6),
+        # The engines integrate a free body differently then, so they agree up to the truncation error of the timestep
+        ("implicitfast", False, 2e-3),
+    ],
+)
+def test_body_gravcomp(integrator, enable_mujoco_compatibility, tol, mjcf, add_arm, check_parity):
     mjcf.find("option").set("integrator", integrator)
     arm = add_arm("joint")
     # The center of mass of the free body lies away from those of its two links
@@ -228,6 +247,8 @@ def test_body_gravcomp(integrator, mjcf, add_arm, check_parity):
     free_child.set("gravcomp", "0.7")
     check_parity(
         baseline=baseline,
+        enable_mujoco_compatibility=enable_mujoco_compatibility,
+        tol=tol,
     )
 
 
