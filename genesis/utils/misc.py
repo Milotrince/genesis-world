@@ -1815,7 +1815,7 @@ def assign_indexed_tensor(
             axis = axes[0]
             index = indices[axis]
             if isinstance(index, torch.Tensor) and index.ndim == 1 and index.dtype == torch.int64:
-                tensor.index_fill_(axis, index, value)
+                tensor.index_fill_(axis, index.to(device=tensor.device), value)
                 return
         # Assigning a Python scalar through a device index tensor stages a host scalar and synchronizes the device
         if tensor.device.type != "cpu" and any([isinstance(index, torch.Tensor) for index in indices]):

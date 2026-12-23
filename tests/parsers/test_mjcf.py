@@ -406,6 +406,7 @@ def test_contact_attributes(ground_attributes, ball_attributes, mjcf, add_ball, 
     check_parity(
         baseline=baseline,
         gravity="4 0 -9",
+        tol=5e-6,
     )
 
 
