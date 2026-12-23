@@ -1872,8 +1872,8 @@ class RigidEntityDescription(KinematicEntityDescription):
         geoms_asset_values = [
             {name: g_info.get(name) for name in (*asset_names, "is_frictionless")} for g_info in cg_infos
         ]
-        # Every link of an MJCF states its mass, so the density of its geoms only serves to recompute the inertia. Dropping
-        # it otherwise lets geoms that differ by nothing else fuse in post-processing.
+        # Every link of an MJCF states its mass, so the density of its geoms only serves to recompute the inertia.
+        # Dropping it otherwise lets geoms that differ by nothing else fuse in post-processing.
         if isinstance(morph, gs.morphs.MJCF) and not morph.recompute_inertia:
             for g_info in chain.from_iterable(links_g_infos):
                 g_info.pop("density", None)
