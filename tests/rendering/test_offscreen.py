@@ -2804,11 +2804,14 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_light_shadow_casters(renderer, show_viewer):
-    RES = 64
+@pytest.mark.parametrize("is_distant", [False, True])
+def test_light_shadow_casters(is_distant, renderer, show_viewer):
+    RES = 128
     CAM_HEIGHT = 4.0
-    # The lights at POS meet the box at 45 degrees, so its center casts a shadow at x = 0.3
+    SHELF_HEIGHT = 0.3
+    # The lights at POS and the distant lights meet the box at 45 degrees, so its center casts a shadow at x = 0.3
     POS = (-0.6, 0.0, 0.9)
+    DISTANT_POS = (-30.0, 0.0, 30.3)
     QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
 
     scene = gs.Scene(
@@ -2841,27 +2844,72 @@ def test_light_shadow_casters(renderer, show_viewer):
             fixed=True,
         ),
     )
+    # A bar that shades the same patch of the floor as the box does, from a bulb a few centimeters away
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.06, 0.04, 0.04),
+            pos=(0.3, 0.45, 0.45),
+            fixed=True,
+        ),
+    )
+    # A thin wall standing on a shelf, lit at a grazing angle by a bulb close to the shelf
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(1.4, 0.4, 0.1),
+            pos=(-0.2, -0.8, SHELF_HEIGHT - 0.05),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.01, 0.3, 0.12),
+            pos=(0.0, -0.8, SHELF_HEIGHT + 0.06),
+            fixed=True,
+        ),
+    )
+    if is_distant:
+        # Dozens of meters away, much farther than the scene is wide
+        casters_options = (
+            gs.lights.SpotLight(
+                intensity=5e3,
+                outer_angle=5.0,
+                pos=DISTANT_POS,
+                quat=QUAT,
+            ),
+            gs.lights.AreaLight(
+                intensity=5e4,
+                shape=gs.lights.Disc(
+                    radii=0.2,
+                ),
+                pos=DISTANT_POS,
+                quat=QUAT,
+            ),
+        )
+    else:
+        casters_options = (
+            # A cone spanning almost half a turn
+            gs.lights.SpotLight(
+                intensity=5.0,
+                outer_angle=89.0,
+                pos=POS,
+                quat=QUAT,
+            ),
+            # A bulb a few centimeters away from the bar
+            gs.lights.PointLight(
+                intensity=2.0,
+                pos=(0.3, 0.5, 0.5),
+            ),
+            gs.lights.PointLight(
+                intensity=2.0,
+                pos=(-0.8, -0.8, SHELF_HEIGHT + 0.2),
+            ),
+        )
     # Each light shines in one environment alone
     lights_options = (
-        # The shadow map of a cone this wide sees almost half a turn
-        gs.lights.SpotLight(
-            intensity=5.0,
-            outer_angle=89.0,
-            pos=POS,
-            quat=QUAT,
-        ),
-        gs.lights.AreaLight(
-            intensity=20.0,
-            shape=gs.lights.Disc(
-                radii=0.2,
-            ),
-            pos=POS,
-            quat=QUAT,
-        ),
-        gs.lights.PointLight(
-            intensity=2.0,
-            pos=POS,
-        ),
+        *casters_options,
         gs.lights.PointLight(
             intensity=2.0,
             enable_shadows=False,
@@ -2903,6 +2951,9 @@ def test_light_shadow_casters(renderer, show_viewer):
     # The camera looks down -z with x to the right of the image and y up it
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     is_shadow, is_lit = ((np.abs(coords[None, :] - x) < 0.05) & (np.abs(coords[:, None]) < 0.05) for x in (0.3, -0.4))
+    # The shadow of the wall starts at its foot, on the shelf that the camera sees closer than the floor
+    coords_shelf = coords * (CAM_HEIGHT - SHELF_HEIGHT) / CAM_HEIGHT
+    is_wall_shadow = (np.abs(coords_shelf[None, :] - 0.02) < 0.015) & (np.abs(coords_shelf[:, None] - 0.8) < 0.1)
     has_shadows = np.array([options.enable_shadows for options in lights_options])
     is_panel = np.array(
         [
@@ -2910,10 +2961,17 @@ def test_light_shadow_casters(renderer, show_viewer):
             for options in lights_options
         ]
     )
+    is_bulb_low = np.array([options.pos[1] < 0.0 for options in lights_options])
     assert (rgb[:, is_lit] > 0).all()
-    assert_equal(rgb[has_shadows & ~is_panel][:, is_shadow], 0)
+    assert_equal(rgb[has_shadows & ~is_panel & ~is_bulb_low][:, is_shadow], 0)
     assert (rgb[~has_shadows][:, is_shadow] > 0).all()
     assert_equal(*rgb[is_panel])
+    if not is_distant:
+        assert_equal(rgb[is_bulb_low][:, is_wall_shadow], 0)
+        # The top and the bottom of the box bound its shadow under the cone, sharp to a pixel
+        row = rgb[0, RES // 2]
+        assert_equal(row[(coords > 0.13) & (coords < 0.63)], 0)
+        assert (row[(coords > 0.69) & (coords < 1.2)] > 0).all()
 
 
 @pytest.mark.required
