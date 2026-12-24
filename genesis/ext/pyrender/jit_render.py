@@ -676,8 +676,8 @@ class JITRenderer:
 
         Every rendered environment holds every light, with a radiance of its own (see 'Light.color'). The grid pass
         shades each environment with its own lights, standing where that environment is drawn in the grid. It draws the
-        shadows of each environment in a tile of its own of the shadow maps of a light, or in the whole maps for a light
-        standing at one place of the grid in every environment.
+        shadows of each environment in a tile of its own of the shadow maps of a light, or in the whole maps for a
+        directional light keeping one direction and for any other light standing at one place of the grid.
         """
         scene = self._scene
         light_nodes = scene.light_nodes
@@ -690,13 +690,16 @@ class JITRenderer:
         # that grid passes and environment passes share them.
         is_texels_stale = self._lights_texels_revision != scene.lights_revision
         if is_texels_stale:
-            # A map split into tiles holds the shadows of each environment at a fraction of its resolution. A light that
-            # stands at the same pose in the whole grid keeps its maps whole instead, and the environments cast shadows
-            # on each other, as they do under the sun.
+            # A map split into tiles holds the shadows of each environment at a fraction of its resolution. A light
+            # shining the same way on the whole grid keeps its maps whole instead, and the environments cast shadows on
+            # each other, as they do under the sun. Neither the rotation of a light about its axis nor that of a light
+            # shining all around moves its shadows.
             self._lights_grid_n_tiles = np.ones(n, np.int32)
             for i, node in enumerate(light_nodes):
                 poses = node.light.poses
-                gap = np.abs(poses[:, :3, :3] - poses[0, :3, :3]).max()
+                gap = 0.0
+                if not isinstance(node.light, PointLight):
+                    gap = np.abs(poses[:, :3, 2] - poses[0, :3, 2]).max()
                 if not isinstance(node.light, DirectionalLight):
                     positions = poses[:, :3, 3] + self.envs_offset
                     gap = max(gap, np.abs(positions - positions[0]).max())
@@ -807,6 +810,9 @@ class JITRenderer:
                 light_texels[:, 1, :3] = light.poses[:, :3, 3]
                 light_texels[:, 2, :3] = -light.poses[:, :3, 2]
                 light_texels[:, :, 3] = light.poses[:, :3, 0]
+                if self._lights_grid_n_tiles[i] == 1 and not isinstance(light, PointLight):
+                    # The environments sharing a map agree on its axes, whatever the rotation of the light about its own
+                    light_texels[:, :, 3] = light.poses[0, :3, 0]
             lights_texels[:, 1, 0] = self.lights_shadow_slot
             lights_texels[:, 1, 3] = self._lights_grid_n_tiles
             self.lights_texels = np.concatenate(
@@ -1591,8 +1597,9 @@ class JITRenderer:
                         )
                         gl.glUniform1i(uniforms_loc[i_p, U_BASE_COLOR_TEXTURE], 0)
                         is_layer_set = i_layers >= 0
-                        if is_layer_set and env_idx >= 0:
-                            gl.glUniform1f(uniforms_loc[i_p, U_BASE_COLOR_LAYER], texture_layers[i_layers, env_idx, 0])
+                        if is_layer_set:
+                            layer = texture_layers[i_layers, max(env_idx, 0), 0]
+                            gl.glUniform1f(uniforms_loc[i_p, U_BASE_COLOR_LAYER], layer)
 
                 # Both faces of a transparent surface filter the light, and blend into the transmittance map
                 if is_transmittance:
@@ -1606,7 +1613,28 @@ class JITRenderer:
                 gl.glDisable(GL_POLYGON_OFFSET_LINE)
                 gl.glDisable(GL_PROGRAM_POINT_SIZE)
 
-                if (is_env_filtered[i_p] or is_layer_set) and env_idx == -1:
+                if n_tiled_envs > 0 and is_env_shared[i_p]:
+                    # Draw each instance once in the tile of every environment, by holding its attributes over as many
+                    # instances (see the row of the environment in mesh_depth.vert)
+                    for j in range(5):
+                        n_repeats = n_tiled_envs if j < 4 else n_tiled_envs * n_instances[i_p]
+                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, n_repeats)
+                    draw_instances(
+                        mode[i_p],
+                        n_indices[i_p],
+                        n_instances[i_p] * n_tiled_envs,
+                        -1,
+                        instances_start[i_p],
+                        inst_attr_start[i_p],
+                        instances_buffer,
+                        env_offset_buffer,
+                        inst_tint_buffer_id[i_p],
+                        is_env_instanced[i_p],
+                        gl,
+                    )
+                    for j in range(5):
+                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, 1 if j < 4 else max(n_instances[i_p], 1))
+                elif (is_env_filtered[i_p] or is_layer_set) and env_idx == -1:
                     # Combined draw-all of a heterogeneous variant: shadow only the environments it is active in,
                     # otherwise the variant would cast a shadow in every environment's instance. A primitive sampling a
                     # texture array casts the shadow of one environment at a time, each at its own layer.
@@ -1628,27 +1656,6 @@ class JITRenderer:
                             is_env_instanced[i_p],
                             gl,
                         )
-                elif n_tiled_envs > 0 and is_env_shared[i_p]:
-                    # Draw each instance once in the tile of every environment, by holding its attributes over as many
-                    # instances (see the row of the environment in mesh_depth.vert)
-                    for j in range(5):
-                        n_repeats = n_tiled_envs if j < 4 else n_tiled_envs * n_instances[i_p]
-                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, n_repeats)
-                    draw_instances(
-                        mode[i_p],
-                        n_indices[i_p],
-                        n_instances[i_p] * n_tiled_envs,
-                        -1,
-                        instances_start[i_p],
-                        inst_attr_start[i_p],
-                        instances_buffer,
-                        env_offset_buffer,
-                        inst_tint_buffer_id[i_p],
-                        is_env_instanced[i_p],
-                        gl,
-                    )
-                    for j in range(5):
-                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, 1 if j < 4 else max(n_instances[i_p], 1))
                 else:
                     draw_instances(
                         mode[i_p],
