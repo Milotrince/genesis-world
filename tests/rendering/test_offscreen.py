@@ -2730,7 +2730,7 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("env_spacing", [(0.0, 0.0), (0.0, 1.2)])
-@pytest.mark.parametrize("light_type", ["point", "wide_spot"])
+@pytest.mark.parametrize("light_type", ["point", "wide_spot", "area"])
 def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_viewer):
     RES = 64
     CAM_HEIGHT = 4.0
@@ -2793,11 +2793,20 @@ def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_vi
             intensity=2.0,
             pos=LIGHT_POS,
         )
-    else:
+    elif light_type == "wide_spot":
         options = gs.lights.SpotLight(
             intensity=2.0,
             inner_angle=75.0,
             outer_angle=80.0,
+            pos=LIGHT_POS,
+            quat=gu.xyz_to_quat(np.array((0.0, -45.0, 0.0)), degrees=True),
+        )
+    else:
+        options = gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(8.0),
+            shape=gs.lights.Disc(
+                radii=0.03,
+            ),
             pos=LIGHT_POS,
             quat=gu.xyz_to_quat(np.array((0.0, -45.0, 0.0)), degrees=True),
         )
@@ -3071,10 +3080,11 @@ def test_area_light_penumbra(opacity, renderer, show_viewer):
             color=(1.0, 1.0, 1.0, opacity),
         ),
     )
+    # The rectangle is turned by a quarter, which lays its height across the edge of the blade
     shapes = (
         gs.lights.Rectangle(
-            width=2.0 * LIGHT_RADIUS,
-            height=0.2,
+            width=0.1,
+            height=2.0 * LIGHT_RADIUS,
         ),
         gs.lights.Tube(
             length=2.0 * LIGHT_RADIUS,
@@ -3096,6 +3106,7 @@ def test_area_light_penumbra(opacity, renderer, show_viewer):
                 intensity=gs.lights.Lumen(10.0),
                 shape=shape,
                 pos=LIGHT_POS,
+                quat=(np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)) if isinstance(shape, gs.lights.Rectangle) else (1, 0, 0, 0),
                 enable_shadows=i_light < len(shapes),
             )
         )
