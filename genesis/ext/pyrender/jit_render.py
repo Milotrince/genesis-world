@@ -133,12 +133,13 @@ RenderFlags_OFFSCREEN = RenderFlags.OFFSCREEN
 RenderFlags_REFLECTIVE_FLOOR = RenderFlags.REFLECTIVE_FLOOR
 RenderFlags_NORMAL = RenderFlags.NORMAL
 RenderFlags_NORMALS = RenderFlags.VERTEX_NORMALS | RenderFlags.FACE_NORMALS
+LightType_DIRECTIONAL = LightType.DIRECTIONAL
 LightType_POINT = LightType.POINT
 LightType_SPOT = LightType.SPOT
 TexFlags_EMISSIVE = TexFlags.EMISSIVE
 TexFlags_BASE_COLOR = TexFlags.BASE_COLOR
-# The largest difference between the components of two directions sharing the shadow map of a light in the grid
-SHARED_DIRECTION_TOL = 1e-5
+# The largest difference between the components of two poses of a light whose environments share its shadow maps
+SHARED_POSE_TOL = 1e-5
 
 # The flag casting the shadows of the lights of each kind, in the order of the values of 'LightType'
 LIGHTS_SHADOW_FLAG = (RenderFlags_SHADOWS_DIRECTIONAL, RenderFlags_SHADOWS_POINT, RenderFlags_SHADOWS_SPOT)
@@ -167,6 +168,8 @@ U_MATERIAL_IOR = UNIFORMS_NAME.index("material.ior")
 U_MATERIAL_BASE_COLOR_LAYER = UNIFORMS_NAME.index("material.base_color_layer")
 U_MATERIAL_EMISSIVE_LAYER = UNIFORMS_NAME.index("material.emissive_layer")
 U_MATERIAL_TEXTURES = UNIFORMS_NAME.index("material.normal_texture")
+U_LIGHT_IDX = UNIFORMS_NAME.index("light_idx")
+U_LIGHT_CENTER = UNIFORMS_NAME.index("light_center")
 U_LIGHT_MATRIX = UNIFORMS_NAME.index("light_matrix")
 U_BASE_COLOR_FACTOR = UNIFORMS_NAME.index("base_color_factor")
 U_TRANSMISSION_FACTOR = UNIFORMS_NAME.index("transmission_factor")
@@ -177,6 +180,7 @@ U_LIGHTS = UNIFORMS_NAME.index("directional_lights[0].shadow_map")
 N_LIGHT_FIELDS = len(LIGHT_FIELDS)
 U_LIGHT_SHADOW_MAP = LIGHT_FIELDS.index("shadow_map")
 U_LIGHT_TRANSMITTANCE_MAP = LIGHT_FIELDS.index("transmittance_map")
+U_LIGHT_SHADOW_CENTER = LIGHT_FIELDS.index("center")
 U_LIGHT_LIGHT_MATRIX = LIGHT_FIELDS.index("light_matrix")
 
 
@@ -211,6 +215,7 @@ def bind_lighting(
     lights_type,
     shadow_map,
     transmittance_map,
+    lights_center,
     light_matrix,
     lights_shadow_slot,
     lights_tex,
@@ -220,8 +225,7 @@ def bind_lighting(
 ):
     """Bind the lights and the shadow maps that a draw reads.
 
-    The lights are those of the rendered environment 'env_idx', or those of the environment of each instance for -1,
-    where the shadow maps are those of the first environment.
+    The lights are those of the rendered environment 'env_idx', or those of the environment of each instance for -1.
     """
     set_uniform_3fv(uniforms_loc[U_AMBIENT_LIGHT], ambient_light, gl)
     # A draw fails when sampler uniforms of two types point at the same texture unit, and every sampler left unset reads
@@ -245,6 +249,8 @@ def bind_lighting(
             if light_type != LightType_POINT:
                 n_matrices = N_SPOT_WIDE_MAPS if light_type == LightType_SPOT else 1
                 set_uniform_matrix_4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], light_matrix[i, :n_matrices], gl)
+            if light_type == LightType_DIRECTIONAL:
+                set_uniform_3fv(uniforms_loc[u + U_LIGHT_SHADOW_CENTER], lights_center[i], gl)
             active_texture += 2
 
     # Every light, read from a buffer texture (see 'JITRenderer.set_light')
@@ -430,16 +436,14 @@ class JITRenderer:
         self._lights_revision = None
         self._is_lighting_ready = False
         # The GL buffer of the lights and the buffer texture reading it, and whether it holds the texels that
-        # 'set_light' gathered last (see 'forward_pass')
+        # 'set_light' gathered last (see 'set_lighting')
         self._lights_buffer = None
         self.lights_tex = 0
         self._is_lights_uploaded = False
         # The lights revision the texels of the lights were gathered at (see 'set_light')
         self._lights_texels_revision = None
-        # Whether each light shines along the same direction in each environment as in the first one, and whether every
-        # light has one pose in all of them, as of that revision
-        self._lights_envs_is_dir_shared = None
-        self._is_lights_pose_shared = False
+        # The number of tiles along the sides of the shadow maps of each light in the grid pass, as of that revision
+        self._lights_grid_n_tiles = None
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
         # The context is shared by every renderer of the scene, so the bookkeeping lives here rather than per renderer.
         self._meshes = set()
@@ -518,6 +522,25 @@ class JITRenderer:
         if self._lights_revision != lights_revision:
             self._is_lighting_ready = self.set_light(is_grid)
             self._lights_revision = lights_revision if self._is_lighting_ready else None
+        if not self._is_lights_uploaded:
+            n_texels_max = GL.glGetIntegerv(GL.GL_MAX_TEXTURE_BUFFER_SIZE)
+            if len(self.lights_texels) > n_texels_max:
+                gs.raise_exception(
+                    f"The lights of the rendered environments take {len(self.lights_texels)} texels, beyond the "
+                    f"{n_texels_max} that the OpenGL driver holds. Declare fewer lights or render fewer environments."
+                )
+            if self._lights_buffer is None:
+                self._lights_buffer = GL.glGenBuffers(1)
+            GL.glBindBuffer(GL.GL_TEXTURE_BUFFER, self._lights_buffer)
+            GL.glBufferData(GL.GL_TEXTURE_BUFFER, self.lights_texels.nbytes, self.lights_texels, GL.GL_STATIC_DRAW)
+            GL.glBindBuffer(GL.GL_TEXTURE_BUFFER, 0)
+            # The buffer texture reads the data store of the buffer, so it is made once the buffer holds one
+            if self.lights_tex == 0:
+                self.lights_tex = GL.glGenTextures(1)
+                GL.glBindTexture(GL.GL_TEXTURE_BUFFER, self.lights_tex)
+                GL.glTexBuffer(GL.GL_TEXTURE_BUFFER, GL.GL_RGBA32F, self._lights_buffer)
+                GL.glBindTexture(GL.GL_TEXTURE_BUFFER, 0)
+            self._is_lights_uploaded = True
         return self._is_lighting_ready
 
     def _add_primitive_to_context(self, primitive):
@@ -652,9 +675,9 @@ class JITRenderer:
         """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
 
         Every rendered environment holds every light, with a radiance of its own (see 'Light.color'). The grid pass
-        shades each environment with its own lights, standing where that environment is drawn in the grid, and draws
-        the shadow maps from where the lights stand in the first environment (see 'lights' in mesh.frag). A pass of a
-        single environment draws them from where they stand in that environment.
+        shades each environment with its own lights, standing where that environment is drawn in the grid. It draws the
+        shadows of each environment in a tile of its own of the shadow maps of a light, or in the whole maps for a light
+        standing at one place of the grid in every environment.
         """
         scene = self._scene
         light_nodes = scene.light_nodes
@@ -667,18 +690,29 @@ class JITRenderer:
         # that grid passes and environment passes share them.
         is_texels_stale = self._lights_texels_revision != scene.lights_revision
         if is_texels_stale:
-            poses_gap = [np.abs(node.light.poses - node.light.poses[0]) for node in light_nodes]
-            self._lights_envs_is_dir_shared = [gap[:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL for gap in poses_gap]
-            self._is_lights_pose_shared = not any(gap.any() for gap in poses_gap)
+            # A map split into tiles holds the shadows of each environment at a fraction of its resolution. A light that
+            # stands at the same pose in the whole grid keeps its maps whole instead, and the environments cast shadows
+            # on each other, as they do under the sun.
+            self._lights_grid_n_tiles = np.ones(n, np.int32)
+            for i, node in enumerate(light_nodes):
+                poses = node.light.poses
+                gap = np.abs(poses[:, :3, :3] - poses[0, :3, :3]).max()
+                if not isinstance(node.light, DirectionalLight):
+                    positions = poses[:, :3, 3] + self.envs_offset
+                    gap = max(gap, np.abs(positions - positions[0]).max())
+                if gap > SHARED_POSE_TOL:
+                    self._lights_grid_n_tiles[i] = np.ceil(np.sqrt(n_envs))
 
-        # The environments whose shadow cameras differ, the first one standing for all of them where the lights have the
-        # same poses, and in the grid
-        n_shadow_envs = 1 if is_grid or self._is_lights_pose_shared else n_envs
+        self.lights_n_tiles = self._lights_grid_n_tiles if is_grid else np.ones(n, np.int32)
         self.shadow_map = np.zeros(n, np.int32)
         self.transmittance_map = np.zeros(n, np.int32)
-        # The view-projection matrix of the shadow camera of each light in each of these environments, one per face of
-        # the cube map of a point light and one per map of a spot light, zero for the maps that it lacks
-        self.lights_matrix = np.zeros((n_shadow_envs, n, 6, 4, 4), np.float32)
+        # The place that the shadow map of each directional light looks at, in the frame of each environment for a map
+        # split into tiles
+        self.lights_center = np.zeros((n, 3), np.float32)
+        # The transform from the frame of each light to the clip space of its shadow maps, one per face of the cube map
+        # of a point light and one per map of a spot light, zero for the maps that it lacks. The frame of a directional
+        # light stands at its center above, and that of a point light keeps the axes of the environment.
+        self.lights_matrix = np.zeros((n, 6, 4, 4), np.float32)
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
 
@@ -691,51 +725,38 @@ class JITRenderer:
         self.n_shadow_slots = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
 
         is_textures_ready = True
-        # Whether every environment of the grid finds its shadows in the maps drawn for the first one
-        is_shadow_shared = True
-        # The environments that share the shadow map of each directional light with the first one, as one bit per slot
-        envs_shared_slots = np.zeros(n_envs, np.int32)
-        scene_scale = scene.scale if scene.scale > 1e-6 else 1.0
         for node in scene.shadowed_light_nodes:
             light = node.light
             i = self.lights_idx_by_node[node]
             self.lights_shadow_slot[i] = self.n_shadow_slots[light.light_type]
             self.n_shadow_slots[light.light_type] += 1
 
-            is_light_shared = False
-            if isinstance(light, DirectionalLight):
-                # A directional light casts the same shadows in the environments where it shines along one direction
-                envs_is_shared = self._lights_envs_is_dir_shared[i]
-                envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
-                is_light_shared = envs_is_shared.all()
-
             if light.shadow_texture is not None:
-                is_shadow_shared &= is_light_shared
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
                     self.shadow_map[i] = light.shadow_texture._texid
                     self.transmittance_map[i] = light.transmittance_texture._texid
                 else:
                     is_textures_ready = False
 
-            poses = light.poses[:n_shadow_envs].copy()
             if isinstance(light, DirectionalLight):
                 # The shadow camera of a directional light looks at the scene from outside its bounds. Its map spans the
                 # bounding sphere of the scene, whose radius is half the diagonal. Every shadow lies inside it, since a
-                # shadow falls where the light meets a caster first, and every caster lies inside the sphere.
-                poses[:, :3, 3] = scene.centroid + poses[:, :3, 2] * scene_scale
-                radius = 0.5 * scene_scale
-                camera = OrthographicCamera(xmag=radius, ymag=radius, znear=0.01 * scene_scale, zfar=10 * scene_scale)
-            elif is_grid:
-                poses[:, :3, 3] += self.envs_offset[0]
-            if isinstance(light, PointLight):
+                # shadow falls where the light meets a caster first, and every caster lies inside the sphere. A tile
+                # spans the bounds of the environments in their own frame.
+                bounds = self.scene_bounds[is_grid and self.lights_n_tiles[i] == 1]
+                if bounds is None:
+                    bounds = scene.bounds
+                scale = np.linalg.norm(bounds[1] - bounds[0])
+                if scale < 1e-6:
+                    scale = 1.0
+                self.lights_center[i] = bounds.mean(axis=0)
+                camera = OrthographicCamera(xmag=0.5 * scale, ymag=0.5 * scale, znear=0.01 * scale, zfar=10 * scale)
+                self.lights_matrix[i, 0] = camera.get_projection_matrix() @ gu.trans_to_T(np.array((0.0, 0.0, -scale)))
+            elif isinstance(light, PointLight):
                 # Each face of the cube map sees a right angle of the scene from the light
                 P = PerspectiveCamera(yfov=np.pi / 2, znear=SHADOW_NEAR, aspect_ratio=1.0).get_projection_matrix()
-                faces_view = np.tile(np.eye(4), (n_shadow_envs, 6, 1, 1))
-                faces_view[..., :3, :3] = CUBE_MAP_FACES_ROT
-                faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, poses[:, :3, 3])
-                self.lights_matrix[:, i] = P @ faces_view
-                continue
-            if light.n_shadow_maps > 1:
+                self.lights_matrix[i] = P @ gu.R_to_T(CUBE_MAP_FACES_ROT)
+            elif light.n_shadow_maps > 1:
                 # Each map spans the ratios of 'SPOT_WIDE_EDGES' that the cone reaches, with a margin for the filters.
                 # The lowest one, r, is on the edge of the cone where the other ratio is 1, so that the cosine of the
                 # angle of the cone is (2 + r) / sqrt(3 * (2 + r^2)).
@@ -747,38 +768,26 @@ class JITRenderer:
                 matrices[:, 1, :3] = (np.roll(SPOT_WIDE_EDGES, 1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / ratio_half
                 matrices[:, 2:, :3] = SPOT_WIDE_EDGES[:, None]
                 matrices[:, 2, 3] = -2.0 * SHADOW_NEAR
-                self.lights_matrix[:, i, : light.n_shadow_maps] = matrices @ gu.inv_T(poses)[:, None]
-                continue
-            if isinstance(light, SpotLight):
-                # The map sees the cone with a margin for the filters (see 'inside' in mesh.frag)
+                self.lights_matrix[i, : light.n_shadow_maps] = matrices
+            else:
+                # The map sees the cone with a margin for the filters
                 yfov = 2.0 * np.arctan(1.01 * np.tan(light.outer_cone_angle))
                 camera = PerspectiveCamera(yfov=yfov, znear=SHADOW_NEAR, aspect_ratio=1.0)
-            self.lights_matrix[:, i, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
+                self.lights_matrix[i, 0] = camera.get_projection_matrix()
 
-        if is_grid and n_envs > 1 and not is_shadow_shared:
-            warn_once(
-                self,
-                "An image of several environments side by side, such as the viewer draws, shows the shadows of point, "
-                "spot and area lights in the first rendered environment alone, and those of a directional light in "
-                "the environments where it shines along the same direction as in the first one. A camera of a scene "
-                "with 'VisOptions(split_envs=True)' renders them in every environment.",
-            )
-
-        # A header holding the number of lights and the first texel of the lattice of the environments, the texels of
-        # each light, then for each environment its offset in the grid and the shadow maps it shares with the first
-        # environment (see 'envs_shared_slots'), followed by the texels of each light there. The lattice comes last (see
-        # 'envs_lattice_texels' for what it holds).
+        # A header holding the number of lights, the first texel of the lattice of environments and their number, then
+        # the texels of each light, then for each environment its offset in the grid and the texels of each light there.
+        # The lattice comes last (see 'envs_lattice_texels' for what it holds).
         # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the range
-        # (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area light, then
-        # the dimensions of that shape.
+        # (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area light and
+        # the number of tiles along the sides of the shadow maps in the grid pass, then the dimensions of that shape.
         # Three texels per light and environment: the radiance, the position and the direction (-z axis of the light),
         # whose fourth components hold the x axis of the light.
         if is_texels_stale:
-            header = np.array(((n, 1 + 3 * n + n_envs * (1 + 3 * n), 0.0, 0.0),), np.float32)
+            header = np.array(((n, 1 + 3 * n + n_envs * (1 + 3 * n), n_envs, 0.0),), np.float32)
             lights_texels = np.zeros((n, 3, 4), np.float32)
             envs_texels = np.zeros((n_envs, 1 + 3 * n, 4), np.float32)
             envs_texels[:, 0, :3] = self.envs_offset
-            envs_texels[:, 0, 3] = envs_shared_slots
             for i, node in enumerate(light_nodes):
                 light = node.light
                 lights_texels[i, 0, 0] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type
@@ -799,6 +808,7 @@ class JITRenderer:
                 light_texels[:, 2, :3] = -light.poses[:, :3, 2]
                 light_texels[:, :, 3] = light.poses[:, :3, 0]
             lights_texels[:, 1, 0] = self.lights_shadow_slot
+            lights_texels[:, 1, 3] = self._lights_grid_n_tiles
             self.lights_texels = np.concatenate(
                 (header, lights_texels.reshape((-1, 4)), envs_texels.reshape((-1, 4)), self.envs_lattice_texels)
             )
@@ -1147,6 +1157,7 @@ class JITRenderer:
                 nb.int32[:],
                 nb.int32[:],
                 nb.int32[:],
+                nb.float32[:, :],
                 nb.float32[:, :, :, :],
                 nb.int32[:],
                 nb.int32,
@@ -1206,6 +1217,7 @@ class JITRenderer:
             lights_type,
             shadow_map,
             transmittance_map,
+            lights_center,
             light_matrix,
             lights_shadow_slot,
             lights_tex,
@@ -1302,6 +1314,7 @@ class JITRenderer:
                             lights_type,
                             shadow_map,
                             transmittance_map,
+                            lights_center,
                             light_matrix,
                             lights_shadow_slot,
                             lights_tex,
@@ -1466,6 +1479,8 @@ class JITRenderer:
                 nb.int32[:],
                 nb.int32[:],
                 nb.int32[:],
+                nb.int32,
+                nb.float32[:],
                 nb.float32[:, :, :],
                 nb.boolean,
                 nb.boolean[:],
@@ -1479,6 +1494,9 @@ class JITRenderer:
                 nb.float32,
                 nb.boolean[:],
                 nb.int32,
+                nb.int32,
+                nb.int32,
+                nb.boolean[:],
                 nb.int32,
                 nb.int32[:],
                 nb.int32[:, :],
@@ -1499,6 +1517,8 @@ class JITRenderer:
             mode,
             n_instances,
             n_indices,
+            i_light,
+            light_center,
             light_matrix,
             is_transmittance,
             is_marker,
@@ -1513,6 +1533,9 @@ class JITRenderer:
             is_env_instanced,
             instances_buffer,
             env_offset_buffer,
+            lights_tex,
+            is_env_shared,
+            n_tiled_envs,
             tex_flags,
             textures,
             base_color_factor,
@@ -1522,6 +1545,9 @@ class JITRenderer:
             texture_layers_idx,
             gl,
         ):
+            # The material textures take the texture unit 0 (see 'bind_lighting')
+            gl.glActiveTexture(GL_TEXTURE0 + 1)
+            gl.glBindTexture(GL_TEXTURE_BUFFER, lights_tex)
             last_pid = -1
             for i_p in range(len(vao_id)):
                 # Markers cast no shadow
@@ -1535,6 +1561,10 @@ class JITRenderer:
                 if pid != last_pid:
                     gl.glUseProgram(pid)
 
+                    gl.glUniform1i(uniforms_loc[i_p, U_LIGHTS_TEX], 1)
+                    gl.glUniform1i(uniforms_loc[i_p, U_LIGHTS_ROW], max(env_idx, 0))
+                    gl.glUniform1i(uniforms_loc[i_p, U_LIGHT_IDX], i_light)
+                    set_uniform_3fv(uniforms_loc[i_p, U_LIGHT_CENTER], light_center, gl)
                     set_uniform_matrix_4fv(uniforms_loc[i_p, U_LIGHT_MATRIX], light_matrix, gl)
                     gl.glUniform1f(uniforms_loc[i_p, U_ENV_OFFSET_SCALE], env_offset_scale)
 
@@ -1598,6 +1628,27 @@ class JITRenderer:
                             is_env_instanced[i_p],
                             gl,
                         )
+                elif n_tiled_envs > 0 and is_env_shared[i_p]:
+                    # Draw each instance once in the tile of every environment, by holding its attributes over as many
+                    # instances (see the row of the environment in mesh_depth.vert)
+                    for j in range(5):
+                        n_repeats = n_tiled_envs if j < 4 else n_tiled_envs * n_instances[i_p]
+                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, n_repeats)
+                    draw_instances(
+                        mode[i_p],
+                        n_indices[i_p],
+                        n_instances[i_p] * n_tiled_envs,
+                        -1,
+                        instances_start[i_p],
+                        inst_attr_start[i_p],
+                        instances_buffer,
+                        env_offset_buffer,
+                        inst_tint_buffer_id[i_p],
+                        is_env_instanced[i_p],
+                        gl,
+                    )
+                    for j in range(5):
+                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, 1 if j < 4 else max(n_instances[i_p], 1))
                 else:
                     draw_instances(
                         mode[i_p],
@@ -1683,25 +1734,6 @@ class JITRenderer:
                 source=np.full((1, 1, 4), 255, np.uint8), source_channels=TexChannels.RGBA
             )
             self._placeholder_texture._add_to_context()
-        if not self._is_lights_uploaded:
-            n_texels_max = GL.glGetIntegerv(GL.GL_MAX_TEXTURE_BUFFER_SIZE)
-            if len(self.lights_texels) > n_texels_max:
-                gs.raise_exception(
-                    f"The lights of the rendered environments take {len(self.lights_texels)} texels, beyond the "
-                    f"{n_texels_max} that the OpenGL driver holds. Declare fewer lights or render fewer environments."
-                )
-            if self._lights_buffer is None:
-                self._lights_buffer = GL.glGenBuffers(1)
-            GL.glBindBuffer(GL.GL_TEXTURE_BUFFER, self._lights_buffer)
-            GL.glBufferData(GL.GL_TEXTURE_BUFFER, self.lights_texels.nbytes, self.lights_texels, GL.GL_STATIC_DRAW)
-            GL.glBindBuffer(GL.GL_TEXTURE_BUFFER, 0)
-            # The buffer texture reads the data store of the buffer, so it is made once the buffer holds one
-            if self.lights_tex == 0:
-                self.lights_tex = GL.glGenTextures(1)
-                GL.glBindTexture(GL.GL_TEXTURE_BUFFER, self.lights_tex)
-                GL.glTexBuffer(GL.GL_TEXTURE_BUFFER, GL.GL_RGBA32F, self._lights_buffer)
-                GL.glBindTexture(GL.GL_TEXTURE_BUFFER, 0)
-            self._is_lights_uploaded = True
         # The primitives a pass leaves out have their index count set to 0 for the pass, so that no draw call renders
         # them: the markers for the cameras that skip them, everything but the markers for the X-ray pass, and the
         # primitives without normals for the pass drawing the normals.
@@ -1769,7 +1801,8 @@ class JITRenderer:
                 self.lights_type,
                 self.shadow_map,
                 self.transmittance_map,
-                self.lights_matrix[min(max(env_idx, 0), len(self.lights_matrix) - 1)],
+                self.lights_center,
+                self.lights_matrix,
                 self.lights_shadow_slot,
                 self.lights_tex,
                 self.ambient_light,
@@ -1827,10 +1860,14 @@ class JITRenderer:
             program_flags |= ProgramFlags.TRANSMITTANCE
         programs = self.load_programs(renderer, flags, program_flags)
         self.gen_func_ptr()
-        shadow_env_idx = min(max(env_idx, 0), len(self.lights_matrix) - 1)
         size = (light.transmittance_texture if is_transmittance else light.shadow_texture).height
         # A single draw covers the six faces of the cube map of a point light (see point_shadow.geom)
         n_matrices = 6 if is_point else 1
+        # The planes that cut the primitives at the edges of the tile of their environment (see mesh_depth.vert)
+        is_tiled = self.lights_n_tiles[i_light] > 1
+        if is_tiled:
+            for i in range(4):
+                GL.glEnable(GL.GL_CLIP_DISTANCE0 + i)
         with self._culled(env_idx):
             for i_map in range(light.n_shadow_maps):
                 GL.glViewport(i_map * size, 0, size, size)
@@ -1841,7 +1878,9 @@ class JITRenderer:
                     self.mode,
                     self.n_instances,
                     self.n_indices,
-                    self.lights_matrix[shadow_env_idx, i_light, i_map : i_map + n_matrices],
+                    i_light,
+                    self.lights_center[i_light],
+                    self.lights_matrix[i_light, i_map : i_map + n_matrices],
                     is_transmittance,
                     self.is_marker,
                     self.is_transparent,
@@ -1855,6 +1894,9 @@ class JITRenderer:
                     self.is_env_instanced,
                     self.instances_buffer if self.instances_buffer is not None else 0,
                     self.env_offset_buffer if self.env_offset_buffer is not None else 0,
+                    self.lights_tex,
+                    (self.env_row < 0) & ~self.is_env_instanced,
+                    len(self.envs_offset) if is_tiled else 0,
                     self.tex_flags,
                     self.textures,
                     self.base_color_factor,
@@ -1864,6 +1906,9 @@ class JITRenderer:
                     self.texture_layers_idx,
                     self.gl.wrapper_instance,
                 )
+        if is_tiled:
+            for i in range(4):
+                GL.glDisable(GL.GL_CLIP_DISTANCE0 + i)
 
     def update_texture_layers(self, primitives) -> None:
         """Copy the texture array layers each rendered environment of some primitives samples, for the next render pass.

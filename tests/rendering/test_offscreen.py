@@ -2438,8 +2438,7 @@ def test_light_per_env_color_and_dimmer(split_envs, renderer, show_viewer):
             dimmer=0.0,
         ),
     )
-    # The grid image shadows the directional lights shining as they do in environment 0 (see 'VisOptions.split_envs')
-    sun_opposite.set_dir((-1.0, 0.0, -1.0), envs_idx=slice(0, None, 3))
+    sun_opposite.set_dir((-1.0, 0.0, -1.0), envs_idx=[3])
     sun_opposite.set_dimmer(1.0, envs_idx=[3])
     # A bulb attached to the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
@@ -2622,8 +2621,7 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     is_right = (x > 0.17) & (x < 0.26) & (np.abs(y) < 0.05)
     is_left = (x < -0.17) & (x > -0.26) & (np.abs(y) < 0.05)
 
-    # The sun turns around and lowers in environment 1 alone. An image of the grid shows the shadows of the environments
-    # where it shines as in the first one.
+    # The sun turns around and lowers in environment 1 alone
     lights = scene.sim.render_context.get_lights()
     changes = []
     scene.sim.render_context.subscribe_lights(changes.append)
@@ -2637,10 +2635,7 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
         assert_equal(images[i_b][is_right[i_b]], 0)
         assert (images[i_b][is_left[i_b]] > 0).all()
     assert (images[1][is_right[1]] > 0).all()
-    if split_envs:
-        assert_equal(images[1][is_left[1]], 0)
-    else:
-        assert (images[1][is_left[1]] > 0).all()
+    assert_equal(images[1][is_left[1]], 0)
     sensor_rgb = tensor_to_array(sensor.read().rgb)
     assert_equal(sensor_rgb[[0, 2, 3]], sensor_rgb_init[[0, 2, 3]])
     if split_envs:
@@ -2657,10 +2652,7 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
         range(N_ENVS), (is_right, is_right, is_left, is_left), (is_left, is_left, is_right, is_right)
     ):
         assert (images[i_b][is_facing[i_b]] > 0).all()
-        if split_envs or i_b == 0:
-            assert_equal(images[i_b][is_behind[i_b]], 0)
-        else:
-            assert (images[i_b][is_behind[i_b]] > 0).all()
+        assert_equal(images[i_b][is_behind[i_b]], 0)
 
     # The bulb alone, moved by the box to the right in environment 1 and to the left in environment 2
     BOX_X = np.array([0.0, 0.3, -0.3, 0.0])
@@ -2738,7 +2730,8 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("env_spacing", [(0.0, 0.0), (0.0, 1.2)])
-def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
+@pytest.mark.parametrize("light_type", ["point", "wide_spot"])
+def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_viewer):
     RES = 64
     CAM_HEIGHT = 4.0
 
@@ -2770,15 +2763,35 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
             fixed=True,
         ),
     )
-    # A bulb whose light meets the box at 45 degrees, so that the shadow of the center of the box falls at x = 0.3
-    bulb = scene.add_light(
-        gs.lights.PointLight(
-            intensity=2.0,
-            pos=(-0.6, 0.0, 0.9),
+    # A sheet halfway transparent, whose shadow spreads around (0.3, -0.375)
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.01),
+            pos=(0.0, -0.25, 0.3),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(1.0, 1.0, 1.0, 0.5),
         ),
     )
+    # A light that meets the box at 45 degrees, so that the shadow of the center of the box falls at x = 0.3
+    LIGHT_POS = (-0.6, 0.0, 0.9)
+    if light_type == "point":
+        options = gs.lights.PointLight(
+            intensity=2.0,
+            pos=LIGHT_POS,
+        )
+    else:
+        options = gs.lights.SpotLight(
+            intensity=2.0,
+            inner_angle=75.0,
+            outer_angle=80.0,
+            pos=LIGHT_POS,
+            quat=gu.xyz_to_quat(np.array((0.0, -45.0, 0.0)), degrees=True),
+        )
+    light = scene.add_light(options)
     for env_idx, color in enumerate(((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))):
-        bulb.set_color(color, envs_idx=env_idx)
+        light.set_color(color, envs_idx=env_idx)
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, CAM_HEIGHT),
@@ -2794,12 +2807,17 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     x, y = coords[None, :], -coords[:, None]
     # The shared floor takes the lights and the shadows of the first environment rendered where environments overlap
-    is_shadow = (np.abs(x - 0.3) < 0.05) & (np.abs(y) < 0.05)
-    assert_equal(rgb[is_shadow], 0)
+    # The mirror image of the shadow of the sheet in the first environment
+    is_untinted = (np.abs(x - 0.3) < 0.05) & (np.abs(y - 0.375) < 0.05)
     for env_y, i_channel in ((0.0, 0), (env_spacing[1], 0 if env_spacing[1] < gs.EPS else 1)):
         is_lit = (np.abs(x + 0.4) < 0.05) & (np.abs(y - env_y) < 0.05)
         assert (rgb[is_lit][..., i_channel] > 0).all()
         assert_equal(np.delete(rgb[is_lit], i_channel, axis=-1), 0)
+        is_shadow = (np.abs(x - 0.3) < 0.05) & (np.abs(y - env_y) < 0.05)
+        assert_equal(rgb[is_shadow], 0)
+        is_tinted = (np.abs(x - 0.3) < 0.05) & (np.abs(y - env_y + 0.375) < 0.05)
+        assert (rgb[is_tinted][..., i_channel] > 0).all()
+        assert rgb[is_tinted].max() < rgb[is_untinted].max(axis=-1).min()
 
 
 @pytest.mark.required
