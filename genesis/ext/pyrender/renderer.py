@@ -94,17 +94,19 @@ import genesis.utils.geom as gu
 
 from .camera import FisheyeCamera
 from .constants import (
+    N_SPOT_WIDE_MAPS,
     BufFlags,
     LightType,
     ProgramFlags,
     RenderFlags,
+    TexChannels,
     TexFlags,
     TextAlign,
     ViewFlags,
-    TexChannels,
 )
 from .font import FontCache
 from .jit_render import CUBE_MAP_FACES_ROT, LIGHTS_SHADOW_FLAG, is_env_pass
+from .light import DirectionalLight
 from .sampler import Sampler
 from .shader_program import ShaderProgramCache
 from .texture import CubeMapTexture, Texture
@@ -599,7 +601,6 @@ class Renderer:
         glDrawBuffer(GL_NONE)
         glReadBuffer(GL_NONE)
         glClear(GL_DEPTH_BUFFER_BIT)
-        glViewport(0, 0, light.shadow_texture.width, light.shadow_texture.height)
         glEnable(GL_DEPTH_TEST)
         glDepthMask(GL_TRUE)
         glDepthFunc(GL_LESS)
@@ -614,9 +615,9 @@ class Renderer:
         glBindFramebuffer(GL_FRAMEBUFFER, self._transmittance_fb)
         light.transmittance_texture._bind_as_color_attachment()
         glDrawBuffer(GL_COLOR_ATTACHMENT0)
-        glViewport(0, 0, light.transmittance_texture.width, light.transmittance_texture.height)
-        # White lets the light through untinted, behind a transparent surface at the far end of the depth range
-        glClearColor(1.0, 1.0, 1.0, 1.0)
+        # White lets the light through untinted, behind a transparent surface at the far end of the depth range, which a
+        # positioned light encodes as 0 (see mesh_depth.frag)
+        glClearColor(1.0, 1.0, 1.0, 1.0 if isinstance(light, DirectionalLight) else 0.0)
         glClear(GL_COLOR_BUFFER_BIT)
         if not self.jit.is_transparent.any():
             return
@@ -813,7 +814,7 @@ class Renderer:
             vertex_shader = "point_shadow.vert"
             fragment_shader = "mesh_depth.frag"
             geometry_shader = "point_shadow.geom"
-            defines["POINT_SHADOW"] = 1
+            defines["POSITIONED_SHADOW"] = 1
         elif (
             program_flags & ProgramFlags.USE_MATERIAL
             and not flags & RenderFlags.DEPTH_ONLY
@@ -847,6 +848,8 @@ class Renderer:
             fragment_shader = "mesh_depth.frag"
             if program_flags & ProgramFlags.SHADOW:
                 defines["SHADOW"] = 1
+            if program_flags & ProgramFlags.SPOT_SHADOW:
+                defines["POSITIONED_SHADOW"] = 1
 
         # A transparent surface casts a shadow as dark as it is opaque, for every kind of light (see mesh_depth.frag).
         # The layer that a texture array shows may change after the program is built, so a texture array always
@@ -891,6 +894,7 @@ class Renderer:
             defines["DIRECTIONAL_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_SPOT:
             defines["SPOT_LIGHT_SHADOWS"] = 1
+            defines["N_SPOT_WIDE_MAPS"] = N_SPOT_WIDE_MAPS
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
         # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
