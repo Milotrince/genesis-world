@@ -4,6 +4,7 @@ import pickle
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 
@@ -83,7 +84,7 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
 @pytest.mark.parametrize("model_name", ["free_boxes_and_slider"])
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_export_and_load(
-    n_envs, xml_path, mimic_hinges, urdf_with_external_assets, xacro_robot, tmp_path, show_viewer, caplog
+    n_envs, xml_path, mimic_hinges, urdf_with_external_assets, xacro_robot, tmp_path, show_viewer, caplog, tol
 ):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -94,6 +95,20 @@ def test_export_and_load(
             camera_lookat=(0.0, 0.0, 0.3),
         ),
         show_viewer=show_viewer,
+    )
+    light = scene.add_light(
+        gs.lights.DirectionalLight(),
+    )
+    light.set_dimmer(0.5, envs_idx=slice(np.int64(1), None) if n_envs else None)
+    light.set_color(gs.lights.Kelvin(2700.0), envs_idx=1 if n_envs else None)
+    scene.add_light(
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(100.0),
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Disc(
+                radii=0.2,
+            ),
+        ),
     )
     scene.add_entity(
         gs.morphs.Plane(),
@@ -356,6 +371,16 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
+    restored_lights = restored.get_lights()
+    expected_warm = gs.lights.Kelvin(2700.0).rgb
+    assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.5) if n_envs else 0.5)
+    assert_equal(restored_lights.color, scene.get_lights().color)
+    assert_allclose(
+        restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
+    )
+    assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
+    assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
+    assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)
@@ -1233,6 +1258,54 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("disable_zerocopy", [False, True])
+def test_sap_lagged_friction_replay(disable_zerocopy, tmp_path, show_viewer):
+    scene = gs.Scene(
+        coupler_options=gs.options.SAPCouplerOptions(),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-0.2, -0.06, 0.105),
+            camera_lookat=(0.01, -0.01, 0.02),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.025),
+            size=(0.05, 0.05, 0.05),
+        ),
+    )
+    path = tmp_path / f"sap{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+        ),
+    )
+    # The recorder must keep its build-time choice when the context ends
+    with gs.use_zerocopy.disabled() if disable_zerocopy else nullcontext():
+        scene.build(n_envs=2, env_spacing=(0.1, 0.1))
+    box.set_dofs_velocity(((1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.5, 0.0, 0.0, 0.0, 0.0)))
+    # The second step scales sliding friction by the first step's normal impulses
+    scene.step()
+    speed = box.get_vel()[:, :2].norm(dim=-1)
+    scene.step()
+    assert (box.get_vel()[:, :2].norm(dim=-1) < speed).all()
+    scene.stop_recording()
+
+    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
+    trajectory.seek(-2)
+    trajectory.scene.step()
+    replay_box = trajectory.scene.entities[1]
+    assert_equal(replay_box.get_qpos(), box.get_qpos())
+    assert_equal(replay_box.get_dofs_velocity(), box.get_dofs_velocity())
+
+
+@pytest.mark.required
 def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
     N_ENVS = 64
     # Cross INFO_KEYFRAME_INTERVAL so both sparse IPAT patches and periodic INFO keyframe rollover are validated
@@ -1663,7 +1736,6 @@ def test_sensors_export_and_load(mimic_hinges, tmp_path, show_viewer):
             res=(16, 16),
             model="fisheye",
             lens=gs.options.FisheyeLens.equidistant((16, 16), 180.0),
-            lights=[{"pos": (0.0, 0.0, 2.0), "color": (1.0, 1.0, 1.0), "intensity": 2.0}],
         )
     )
 
