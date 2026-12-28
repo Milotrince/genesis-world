@@ -647,7 +647,7 @@ def parse_link(mj, i_l, scale):
             if n_dofs > 1 and biastype == mujoco.mjtBias.mjBIAS_AFFINE:
                 gs.logger.warning(
                     f"(MJCF) The feedback of actuator '{mj.actuator(i_a).name}' applies on each axis of joint "
-                    f"'{j_info['name']}' separately, a rotation being measured by its Euler angles."
+                    f"'{j_info['name']}' separately, a target rotation being given by its Euler angles."
                 )
             actuators.append((i_a, moment, lever))
         if not actuators and gs_type not in (gs.JOINT_TYPE.FIXED, gs.JOINT_TYPE.FREE):

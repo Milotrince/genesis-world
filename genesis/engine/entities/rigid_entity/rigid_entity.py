@@ -2590,7 +2590,7 @@ class RigidEntity(KinematicEntity):
     @gs.assert_built
     def set_dofs_stiffness(self, stiffness, dofs_idx_local=None, envs_idx=None):
         """
-        Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward the rest position of its spring.
+        Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward its rest position.
 
         The three dofs of a ball joint make one spring, which pulls its orientation back along the shortest rotation to
         the neutral one. It is meant for deflections well below half a turn. A physical spring keeps winding up past

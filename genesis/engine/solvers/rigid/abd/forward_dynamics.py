@@ -2280,8 +2280,11 @@ def func_torque_and_passive_force(
                 xyz = qd.Vector([dyn_state.dofs.pos[i_d_rot_start + i, i_b] for i in range(3)], dt=gs.qd_float)
                 ctrl_xyz = xyz
                 for i in qd.static(range(3)):
-                    if dyn_state.dofs.ctrl_mode[i_d_rot_start + i, i_b] == gs.CTRL_MODE.POSITION:
-                        ctrl_xyz[i] = dyn_state.dofs.ctrl_pos[i_d_rot_start + i, i_b]
+                    i_d = i_d_rot_start + i
+                    if dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.POSITION:
+                        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                        ctrl_range = dyn_info.dofs.ctrl_range[I_d]
+                        ctrl_xyz[i] = qd.math.clamp(dyn_state.dofs.ctrl_pos[i_d, i_b], ctrl_range[0], ctrl_range[1])
                 quat = gu.qd_xyz_to_quat(xyz)
                 ctrl_quat = gu.qd_xyz_to_quat(ctrl_xyz)
                 quat_delta = gu.qd_transform_quat_by_quat(ctrl_quat, gu.qd_inv_quat(quat))
