@@ -252,6 +252,19 @@ def test_body_gravcomp(enable_mujoco_compatibility, mjcf, add_arm, check_parity,
     )
 
 
+def test_free_body_dynamics(mjcf, check_parity):
+    mjcf.find("option").set("integrator", "implicitfast")
+    # The principal inertias differ from each other, so the velocity products exert a torque
+    inertial = dict(euler="0.5 0.2 0.1", mass="1.3", diaginertia="0.02 0.03 0.012")
+    bodies = (("0 0 0", {}), ("0.03 0.02 -0.04", {}), ("0.03 0.02 -0.04", dict(armature="0.05", damping="0.3")))
+    for i, (com, joint_attributes) in enumerate(bodies):
+        body = ET.SubElement(mjcf.find("worldbody"), "body", pos=f"0 {i} 1", euler="0.3 0.7 0.2")
+        ET.SubElement(body, "joint", type="free", **joint_attributes)
+        ET.SubElement(body, "inertial", pos=com, **inertial)
+        ET.SubElement(body, "geom", type="sphere", size="0.1", contype="0", conaffinity="0")
+    check_parity(qvel=np.tile([0.3, 0.1, 0.0, 12.0, -8.0, 15.0], len(bodies)))
+
+
 def test_actuator_attributes(mjcf, add_arm, check_parity, tol):
     actuators = (
         ("motor", dict(ctrlrange="-0.1 0.1"), 0.2),

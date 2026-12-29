@@ -837,7 +837,9 @@ class RigidData(Data):
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 tree_factor=not (is_dynamic and config.enable_tree_factor),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
-                midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
+                midpoint=not (
+                    is_dynamic and config.integrator != gs.integrator.Euler and not config.enable_mujoco_compatibility
+                ),
                 midpoint_backward=not (
                     is_dynamic and solver._requires_grad and config.integrator != gs.integrator.Euler
                 ),
