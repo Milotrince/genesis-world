@@ -1542,7 +1542,7 @@ def func_clear_links_constrained(links_state: LinksState, rigid_config: qd.templ
 
 @qd.func
 def func_mark_link_constrained(i_l: int, i_b: int, links_state: LinksState):
-    """Mark a link involved in a constraint for the substep, which keeps a free link on the standard update (see
+    """Mark a link involved in a constraint for the substep, which excludes a free link from the midpoint rule (see
     func_is_midpoint_eligible)."""
     links_state.is_constrained[i_l, i_b] = True
 

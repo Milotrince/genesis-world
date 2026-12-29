@@ -624,6 +624,8 @@ class RigidConfig(Config):
     batch_joints_info: bool
     enable_mujoco_compatibility: bool
     enable_elliptic_friction: bool
+    # Whether the free links take the gyroscopic derivatives of MuJoCo (see func_gyroscopic_free_link)
+    enable_gyroscopic_derivatives: bool
     # Whether contact friction is bounded by the disc of radius mu * f_n, f_n being the normal force at the current
     # iterate, rather than jointly with it through the coupled cone (see gs.contact_resolution). It implies
     # enable_elliptic_friction, whose rows separate the normal force from the friction disc.
@@ -718,6 +720,11 @@ class RigidConfig(Config):
         if self.enable_elliptic_friction:
             return 3 + n_extra_axes
         return 4 + 2 * n_extra_axes
+
+    @property
+    def enable_midpoint(self) -> bool:
+        """Whether the unconstrained free links take the implicit midpoint rule (see func_midpoint_free_link)."""
+        return self.integrator != gs.integrator.Euler and not self.enable_mujoco_compatibility
 
     @property
     def hessian_rank_update_k(self) -> int:
@@ -837,12 +844,8 @@ class RigidData(Data):
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 tree_factor=not (is_dynamic and config.enable_tree_factor),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
-                midpoint=not (
-                    is_dynamic and config.integrator != gs.integrator.Euler and not config.enable_mujoco_compatibility
-                ),
-                midpoint_backward=not (
-                    is_dynamic and solver._requires_grad and config.integrator != gs.integrator.Euler
-                ),
+                midpoint=not (is_dynamic and config.enable_midpoint),
+                midpoint_backward=not (is_dynamic and solver._requires_grad and config.enable_midpoint),
                 backward=not solver._requires_grad,
                 kinematics=max_entity_dofs == 0,
                 hibernation=not config.use_hibernation,

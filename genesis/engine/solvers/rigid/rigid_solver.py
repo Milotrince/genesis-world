@@ -295,11 +295,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
         self._committed_substep_status = 0
 
-        # Resolve the hibernation velocity tolerance. MuJoCo compatibility uses MuJoCo's own default (1e-4); otherwise
+        # Resolve the hibernation velocity tolerance. MuJoCo compatibility uses MuJoCo's own default (1e-3); otherwise
         # use a coarser floor that a link reliably settles below across float precisions and dense contact piles, where
         # the contact solve leaves a larger residual resting-velocity jitter.
         if options.hibernation_thresh_vel is None:
-            self._hibernation_thresh_vel = 1e-4 if self._enable_mujoco_compatibility else 2e-3
+            self._hibernation_thresh_vel = 1e-3 if self._enable_mujoco_compatibility else 2e-3
         else:
             self._hibernation_thresh_vel = options.hibernation_thresh_vel
 
@@ -874,6 +874,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # An island holds at most every dof of the scene
         dense_island_dofs_max = min(self.n_dofs, coupled_dense_dofs_max) if enable_tree_hessian else self.n_dofs
 
+        # The derivatives solve the acceleration again from the total force, which lacks the impulses of the SAP coupler
+        from genesis.engine.couplers import SAPCoupler
+
+        enable_gyroscopic_derivatives = (
+            self._enable_mujoco_compatibility
+            and self._integrator != gs.integrator.Euler
+            and not isinstance(self.sim.coupler, SAPCoupler)
+        )
+
         rigid_config = dict(
             backend=gs.backend,
             para_level=self.sim.para_level,
@@ -883,6 +892,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             batch_dofs_info=self._options.batch_dofs_info,
             batch_joints_info=self._options.batch_joints_info,
             enable_mujoco_compatibility=self._enable_mujoco_compatibility,
+            enable_gyroscopic_derivatives=enable_gyroscopic_derivatives,
             enable_elliptic_friction=self._options.friction_cone == gs.friction_cone.elliptic,
             enable_signorini_contact=self._contact_resolution == gs.contact_resolution.signorini,
             enable_torsional_friction=self._options.enable_torsional_friction,

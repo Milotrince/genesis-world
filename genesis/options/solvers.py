@@ -622,10 +622,12 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     integrator : gs.integrator, optional
         Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
         'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco
-        counterpart. 'approximate_implicitfast' is an even faster approximation of 'implicitfast', which avoid
-        computing the inverse mass matrix twice by considering the first order correction terms of the implicit
-        integration scheme systematically, including for computing the acceleration resulting from the constraints
-        and external forces. Although this approximation is wrong in theory, it works reasonably well in practice.
+        counterpart, except that 'implicitfast' integrates free bodies with an implicit midpoint rule unless
+        'enable_mujoco_compatibility' is set. 'approximate_implicitfast' is an even faster approximation of
+        'implicitfast', which avoid computing the inverse mass matrix twice by considering the first order correction
+        terms of the implicit integration scheme systematically, including for computing the acceleration resulting from
+        the constraints and external forces. Although this approximation is wrong in theory, it works reasonably well in
+        practice.
         Defaults to 'approximate_implicitfast'.
     IK_max_targets : int, optional
         Maximum number of IK targets. Increasing this doesn't affect IK solving speed, but will increase memory usage.
@@ -724,7 +726,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         Velocity tolerance for hibernation, in meters per second: a body sleeps once its maximum DOF speed stays below
         this for a few consecutive steps, and a whole island sleeps once all its bodies are ready. Each rotational DOF
         is weighted by the body's swept radius, so the tolerance is a single linear speed that applies uniformly to
-        translation and rotation. If None, it is set to 1e-4 when MuJoCo compatibility is enabled (matching MuJoCo's
+        translation and rotation. If None, it is set to 1e-3 when MuJoCo compatibility is enabled (matching MuJoCo's
         default) and 2e-3 otherwise. Defaults to None.
     max_dynamic_constraints : int, optional
         Maximum number of dynamic constraints (like suction cup) per environment. Adding one past it raises. Defaults
