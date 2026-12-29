@@ -260,7 +260,7 @@ def urdf_with_legacy_parsed_primitives(asset_tmp_path):
 def mimic_hinges():
     mjcf = ET.Element("mujoco", model="mimic_hinges")
     ET.SubElement(mjcf, "compiler", angle="degree")
-    ET.SubElement(mjcf, "option", timestep="0.01")
+    ET.SubElement(mjcf, "option", timestep="0.01", tolerance="1e-12")
     worldbody = ET.SubElement(mjcf, "worldbody")
     parent = ET.SubElement(worldbody, "body", name="parent", pos="0 0 1.0")
     child1 = ET.SubElement(parent, "body", name="child1", pos="0.5 0 0")

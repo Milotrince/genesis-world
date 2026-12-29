@@ -251,50 +251,6 @@ def set_paired_inertial_properties(gs_sim, mj_sim, *, armature_ratio, mass_ratio
     solver.set_links_COM(links_com, links_idx=gs_com_idx)
 
 
-def get_mujoco_midpoint_dofs_mask(mj_sim):
-    """Boolean mask over MuJoCo DOFs whose qacc / qvel are overwritten by midpoint integration this step.
-
-    Mirrors MuJoCo's eligibility test: implicitfast without invdiscrete, zero medium density/viscosity, and per
-    joint a standalone unconstrained free body. Rotational DOFs are always overwritten for eligible bodies; linear
-    DOFs only when the center of mass is off the joint origin.
-    """
-    model, data = mj_sim.model, mj_sim.data
-    mask = np.zeros(model.nv, dtype=np.bool_)
-    if (
-        model.opt.integrator != mujoco.mjtIntegrator.mjINT_IMPLICITFAST
-        or model.opt.enableflags & mujoco.mjtEnableBit.mjENBL_INVDISCRETE
-        or model.opt.density != 0.0
-        or model.opt.viscosity != 0.0
-    ):
-        return mask
-    for i_j in range(model.njnt):
-        if model.jnt_type[i_j] != mujoco.mjtJoint.mjJNT_FREE:
-            continue
-        i_b = model.jnt_bodyid[i_j]
-        if model.body_parentid[i_b] != 0 or model.body_subtreemass[i_b] != model.body_mass[i_b]:
-            continue
-        is_constrained = False
-        for i_c in range(data.ncon):
-            geom_a, geom_b = data.contact.geom[i_c]
-            if (geom_a >= 0 and model.geom_bodyid[geom_a] == i_b) or (geom_b >= 0 and model.geom_bodyid[geom_b] == i_b):
-                is_constrained = True
-        for i_e in range(model.neq):
-            is_connect_or_weld = np.isin(model.eq_type[i_e], (mujoco.mjtEq.mjEQ_CONNECT, mujoco.mjtEq.mjEQ_WELD))
-            if not data.eq_active[i_e] or not is_connect_or_weld:
-                continue
-            obj1, obj2 = model.eq_obj1id[i_e], model.eq_obj2id[i_e]
-            if model.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_SITE:
-                obj1, obj2 = model.site_bodyid[obj1], model.site_bodyid[obj2]
-            if obj1 == i_b or obj2 == i_b:
-                is_constrained = True
-        if is_constrained:
-            continue
-        adr = model.jnt_dofadr[i_j]
-        start = 3 if (model.body_ipos[i_b] == 0.0).all() else 0
-        mask[adr + start : adr + 6] = True
-    return mask
-
-
 def align_mujoco_invweight0(model):
     """Write into the model the constraint inverse weights of every body and DOF that MuJoCo's general rule gives.
 
@@ -771,10 +727,6 @@ def check_mujoco_data_consistency(
     else:
         gs_qacc_pre = gs_qacc_smooth
     mj_qacc_pre = mj_sim.data.qacc
-    # Midpoint-integrated DOFs hold the realized acceleration (qvel_new - qvel_old) / h in both engines, which
-    # Genesis mirrors in dofs.acc; the smooth+constraint acceleration is only observable on the remaining DOFs.
-    midpoint_mask = get_mujoco_midpoint_dofs_mask(mj_sim)[mj_dofs_idx]
-    gs_qacc_post = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.acc)[:, 0]
     # The constraint solve rounds every acceleration at the scale of the largest one it is solved jointly with: the
     # degrees of freedom (DOFs) of a kinematic tree, and the DOFs a constraint row couples. A small component of such a
     # group spanning several decades carries that rounding as a relative error far above the tolerance.
@@ -784,14 +736,12 @@ def check_mujoco_data_consistency(
     n_groups, dofs_group = scipy.sparse.csgraph.connected_components(dofs_coupling, directed=False)
     groups_qacc_max = np.zeros(n_groups)
     np.maximum.at(groups_qacc_max, dofs_group, np.abs(mj_qacc_pre))
-    gs_qacc_pre, gs_qacc_post = gs_qacc_pre[gs_dofs_idx], gs_qacc_post[gs_dofs_idx]
+    gs_qacc_pre = gs_qacc_pre[gs_dofs_idx]
     mj_qacc_pre, dofs_group = mj_qacc_pre[mj_dofs_idx], dofs_group[mj_dofs_idx]
     for i_group in range(n_groups):
         qacc_atol = max(efc_atol, tol * groups_qacc_max[i_group])
-        is_pre = (dofs_group == i_group) & ~midpoint_mask
-        is_post = (dofs_group == i_group) & midpoint_mask
-        assert_allclose(gs_qacc_pre[is_pre], mj_qacc_pre[is_pre], atol=qacc_atol, rtol=tol)
-        assert_allclose(gs_qacc_post[is_post], mj_qacc_pre[is_post], atol=qacc_atol, rtol=tol)
+        group_mask = dofs_group == i_group
+        assert_allclose(gs_qacc_pre[group_mask], mj_qacc_pre[group_mask], atol=qacc_atol, rtol=tol)
 
     gs_qvel = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.vel)[:, 0]
     mj_qvel = mj_sim.data.qvel

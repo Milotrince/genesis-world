@@ -27,7 +27,7 @@ dependencies = [
     "manifold3d>=3.3.2",
     # Cross-platform library to get various kind of CPU information such as model name
     "py-cpuinfo",
-    "mujoco>=3.4.0,<3.11.0",
+    "mujoco>=3.4.0,<3.12.0",
     # Streams video frames to file, for 'camera.start_recording' and the 'VideoFile' recorder
     "av",
     # Compresses the frames of trajectory files, fast enough for the writer thread to keep pace with stepping
@@ -103,7 +103,8 @@ dev = [
     # * 3.5.0 fixed computation of link invweight when degenerated.
     # * 3.10.0 aligned the primal solvers with Genesis (Hager-Zhang CG update, shifted linesearch costs);
     #   the step-by-step solver consistency tests only hold when both engines run the same algorithm.
-    "mujoco>=3.10.0,<3.11.0",
+    # * 3.11.0 replaced the midpoint integration of free bodies and added exit criteria to the primal solvers.
+    "mujoco>=3.11.0,<3.12.0",
     # Used by the locomotion environments to batch observations
     "tensordict",
     # Used internally by 'MPLPlotter'
