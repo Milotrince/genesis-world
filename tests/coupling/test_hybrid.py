@@ -976,7 +976,8 @@ def test_sap_equality_constraints(show_viewer, xml_path, n_envs, is_batched, tol
 
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["box_on_masked_stick"])
-def test_sap_rigid_floor_contact(xml_path, show_viewer):
+@pytest.mark.parametrize("enable_mujoco_compatibility", [False, True])
+def test_sap_rigid_floor_contact(enable_mujoco_compatibility, xml_path, show_viewer):
     SLAB_SIZE = (0.4, 0.4, 0.2)
     CUBE_SIZE = (0.1, 0.1, 0.1)
     RHO = 1000.0
@@ -995,6 +996,9 @@ def test_sap_rigid_floor_contact(xml_path, show_viewer):
             dt=DT,
             substeps=SUBSTEPS,
             gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_mujoco_compatibility=enable_mujoco_compatibility,
         ),
         coupler_options=gs.options.SAPCouplerOptions(
             sap_taud=SAP_TAUD,
