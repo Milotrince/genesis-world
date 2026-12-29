@@ -127,9 +127,7 @@ def check_parity(mjcf, show_viewer, tol):
         )
         scene.build(n_envs=2)
         entity.set_dofs_velocity(qvel)
-        ctrls_idx, outs_idx = np.arange(mj_model.nu), np.arange(mj_model.nu)
-        if mujoco.mj_version() >= 3011000:
-            ctrls_idx, outs_idx = mj_model.actuator_ctrladr, mj_model.actuator_outadr
+        ctrls_idx, outs_idx = mj_model.actuator_ctrladr, mj_model.actuator_outadr
         # Genesis ignores the actuators that take several controls
         actuators_idx = np.flatnonzero(np.diff(ctrls_idx, append=mj_model.nu) == 1)
         for i_a, i_ctrl, i_out in zip(actuators_idx, ctrls_idx[actuators_idx], outs_idx[actuators_idx], strict=True):
@@ -252,7 +250,7 @@ def test_body_gravcomp(enable_mujoco_compatibility, mjcf, add_arm, check_parity,
     )
 
 
-def test_free_body_dynamics(mjcf, check_parity):
+def test_free_body_dynamics(mjcf, check_parity, tol):
     mjcf.find("option").set("integrator", "implicitfast")
     # The principal inertias differ from each other, so the velocity products exert a torque
     inertial = dict(euler="0.5 0.2 0.1", mass="1.3", diaginertia="0.02 0.03 0.012")
@@ -262,7 +260,23 @@ def test_free_body_dynamics(mjcf, check_parity):
         ET.SubElement(body, "joint", type="free", **joint_attributes)
         ET.SubElement(body, "inertial", pos=com, **inertial)
         ET.SubElement(body, "geom", type="sphere", size="0.1", contype="0", conaffinity="0")
-    check_parity(qvel=np.tile([0.3, 0.1, 0.0, 12.0, -8.0, 15.0], len(bodies)))
+    # A child without mass leaves the integration of the body unchanged
+    ET.SubElement(body, "body", pos="0.1 0 0")
+    # The spinning box slides and tumbles on the plane
+    ET.SubElement(mjcf.find("worldbody"), "geom", type="plane", pos="0 0 -1", size="5 5 1")
+    body = ET.SubElement(mjcf.find("worldbody"), "body", pos=f"0 {len(bodies)} -0.91")
+    ET.SubElement(body, "joint", type="free", armature="0.01", damping="0.1")
+    ET.SubElement(body, "inertial", pos="0.03 0.02 -0.04", **inertial)
+    ET.SubElement(body, "geom", type="box", size="0.2 0.15 0.1")
+    qvel = np.tile([0.3, 0.1, 0.0, 12.0, -8.0, 15.0], len(bodies) + 1)
+    scene, entity, _, (qpos_mj,) = check_parity(qvel=qvel)
+
+    # The bodies of an environment move alike whatever the state of the other one
+    scene.reset()
+    entity.set_dofs_velocity(qvel, envs_idx=1)
+    for _ in range(len(qpos_mj)):
+        scene.step()
+    assert_allclose(entity.get_qpos(envs_idx=1), qpos_mj[-1], tol=tol)
 
 
 def test_actuator_attributes(mjcf, add_arm, check_parity, tol):
@@ -311,10 +325,8 @@ def test_actuator_attributes(mjcf, add_arm, check_parity, tol):
 
     actuator = mjcf.find("actuator")
     # An actuator taking several controls shifts those of the next ones. It applies no force, since Genesis ignores it.
-    n_ignored_ctrls = 0
-    if mujoco.mj_version() >= 3011000:
-        ET.SubElement(actuator, "orientation", joint="ball", kp="0")
-        n_ignored_ctrls = 3
+    ET.SubElement(actuator, "orientation", joint="ball", kp="0")
+    n_ignored_ctrls = 3
     for i, (actuator_type, attributes, _) in enumerate(actuators):
         ET.SubElement(actuator, actuator_type, attributes, joint=f"joint_{i}")
     ET.SubElement(actuator, "position", jointinparent="in_parent", kp="5", kv="0.2")

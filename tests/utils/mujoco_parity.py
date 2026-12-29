@@ -356,15 +356,7 @@ def check_mujoco_model_consistency(
     for gs_i, mj_i in zip(gs_bodies_idx, mj_bodies_idx):
         gs_invweight_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.invweight)[gs_i]
         mj_invweight_i = mj_sim.model.body(mj_i).invweight0
-        try:
-            assert_allclose(gs_invweight_i, mj_invweight_i, tol=tol)
-        except AssertionError:
-            if tuple(int(x) for x in mujoco.__version__.split(".")[:2]) < (3, 5):
-                pytest.skip(
-                    "MuJoCo < 3.5 lacks the degenerate invweight fix. "
-                    "See https://github.com/google-deepmind/mujoco/commit/1cda1e7a"
-                )
-            raise
+        assert_allclose(gs_invweight_i, mj_invweight_i, tol=tol)
         gs_inertia_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.inertial_i)[gs_i, [0, 1, 2], [0, 1, 2]]
         mj_inertia_i = mj_sim.model.body(mj_i).inertia
         assert_allclose(gs_inertia_i, mj_inertia_i, tol=tol)
@@ -721,7 +713,7 @@ def check_mujoco_data_consistency(
         qacc_smooth_atol = tol / mj_mass_mat.diagonal()[mj_dofs_idx].min()
     assert_allclose(gs_qacc_smooth[gs_dofs_idx], mj_qacc_smooth[mj_dofs_idx], atol=qacc_smooth_atol, rtol=tol)
 
-    # Acceleration pre- VS post-implicit damping
+    # Acceleration before the implicit damping
     if gs_n_rows:
         gs_qacc_pre = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.qacc)[:, 0]
     else:

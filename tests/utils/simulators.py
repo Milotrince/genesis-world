@@ -164,10 +164,6 @@ def build_genesis_sim(
     for joint in scene.rigid_solver.joints:
         joint.desc.dofs_invweight[:] = -1
 
-    # Canonicalize mesh center-of-mass dust to zero: see the matching body_ipos normalization in build_mujoco_sim.
-    for link in scene.rigid_solver.links:
-        link.desc.inertial_pos[np.abs(link.desc.inertial_pos) < 1e-12] = 0.0
-
     scene.build()
 
     # Genesis solves per island (see linesearch.py) and MuJoCo does when its islands are enabled

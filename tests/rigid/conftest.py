@@ -260,6 +260,7 @@ def urdf_with_legacy_parsed_primitives(asset_tmp_path):
 def mimic_hinges():
     mjcf = ET.Element("mujoco", model="mimic_hinges")
     ET.SubElement(mjcf, "compiler", angle="degree")
+    # The residual of the equality follows the tolerance of the solver, and both joints must agree within the test one
     ET.SubElement(mjcf, "option", timestep="0.01", tolerance="1e-12")
     worldbody = ET.SubElement(mjcf, "worldbody")
     parent = ET.SubElement(worldbody, "body", name="parent", pos="0 0 1.0")
