@@ -31,7 +31,10 @@ MIN_TIMECONST = np.finfo(np.double).eps
 MUJOCO_STACK_SIZE = 64 * 1024**2
 
 # MuJoCo version from which an actuator states an armature and a damping, and a joint a polynomial stiffness and damping
-MJ_VERSION_ACTUATOR_PASSIVE = 3010000
+MJ_VERSION_ACTUATOR_PASSIVE = 3007000
+
+# MuJoCo version from which an actuator states a delay
+MJ_VERSION_ACTUATOR_DELAY = 3005000
 
 # Color MuJoCo gives a geom stating none, which leaves the geom to the color of its material
 DEFAULT_GEOM_RGBA = (0.5, 0.5, 0.5, 1.0)
@@ -427,8 +430,9 @@ def parse_xml(morph, surface, rigid_options=None):
                     mj.tendon_dampingpoly,
                 )
             ),
-            "actuator delay": mj.actuator_delay.any(),
         }
+    if mujoco.mj_version() >= MJ_VERSION_ACTUATOR_DELAY:
+        ignored_features["actuator delay"] = mj.actuator_delay.any()
     ignored_features_name = [name for name, is_stated in ignored_features.items() if is_stated]
     if ignored_features_name:
         gs.logger.warning(f"(MJCF) The model states features that are ignored: {', '.join(ignored_features_name)}.")
