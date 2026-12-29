@@ -662,10 +662,7 @@ def func_exit_decision(
     is_improved = not (is_flat or is_stalled)
     if qd.static(rigid_config.enable_signorini_contact):
         is_improved = not (is_flat and 0.5 * descent <= tol_scaled)
-    elif qd.static(
-        rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_mujoco_compatibility
-    ):
-        # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively
+    elif qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
         is_improved = is_improved and qd.max(0.5 * descent, 0.0) >= tol_scaled
     cg_beta = gs.qd_float(0.0)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
