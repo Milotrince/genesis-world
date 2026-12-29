@@ -36,6 +36,16 @@ MJ_VERSION_ACTUATOR_PASSIVE = 3007000
 # MuJoCo version from which an actuator states a delay
 MJ_VERSION_ACTUATOR_DELAY = 3005000
 
+# MuJoCo version from which an actuator may take several controls and give several forces, and a geom may be adhesive or
+# move its surface
+MJ_VERSION_ACTUATOR_ADDRESS = 3011000
+
+# MuJoCo version from which a spring may yield
+MJ_VERSION_SPRING_YIELD = 4000000
+
+# MuJoCo version from which the model states how the parameters of two geoms combine, in place of a weight on each geom
+MJ_VERSION_CONTACT_MIXING = 4001000
+
 # Color MuJoCo gives a geom stating none, which leaves the geom to the color of its material
 DEFAULT_GEOM_RGBA = (0.5, 0.5, 0.5, 1.0)
 
@@ -433,6 +443,14 @@ def parse_xml(morph, surface, rigid_options=None):
         }
     if mujoco.mj_version() >= MJ_VERSION_ACTUATOR_DELAY:
         ignored_features["actuator delay"] = mj.actuator_delay.any()
+    if mujoco.mj_version() >= MJ_VERSION_ACTUATOR_ADDRESS:
+        ignored_features["adhesion and surface velocity of geoms"] = mj.flg_adhesion or mj.flg_surfacevel
+    if mujoco.mj_version() >= MJ_VERSION_SPRING_YIELD:
+        ignored_features["yield of springs"] = mj.nplastic > 0
+    if mujoco.mj_version() >= MJ_VERSION_CONTACT_MIXING:
+        ignored_features["mixing rules of the contact parameters"] = (
+            mj.opt.fricmix != mujoco.mjtFricMix.mjFRICMIX_MAX or mj.opt.solmix != mujoco.mjtSolMix.mjSOLMIX_AVERAGE
+        )
     ignored_features_name = [name for name, is_stated in ignored_features.items() if is_stated]
     if ignored_features_name:
         gs.logger.warning(f"(MJCF) The model states features that are ignored: {', '.join(ignored_features_name)}.")
@@ -598,6 +616,12 @@ def parse_link(mj, i_l, scale):
         j_info["dofs_act_bias"] = np.zeros((n_dofs, 3), dtype=gs.np_float)
         j_info["dofs_ctrl_range"] = np.tile([-np.inf, np.inf], (n_dofs, 1))
 
+        # The controls and the forces of the actuators have their own indices, since an actuator may have several of each
+        if mujoco.mj_version() >= MJ_VERSION_ACTUATOR_ADDRESS:
+            actuators_ctrl_idx, actuators_out_idx = mj.actuator_ctrladr, mj.actuator_outadr
+        else:
+            actuators_ctrl_idx = actuators_out_idx = np.arange(mj.nu)
+
         # Every actuator driving the joint, with the force it applies on the joint per unit of its own force and the
         # change of its length per unit of joint displacement
         transmissions = []
@@ -607,7 +631,7 @@ def parse_link(mj, i_l, scale):
                 trn_types.append(mujoco.mjtTrn.mjTRN_JOINTINPARENT)
             joint_mask = (mj.actuator_trnid[:, 0] == i_j) & np.isin(mj.actuator_trntype, trn_types)
             for i_a in np.flatnonzero(joint_mask):
-                gear = mj.actuator_gear[i_a, :n_dofs]
+                gear = mj.actuator_gear[actuators_out_idx[i_a], :n_dofs]
                 transmissions.append((i_a, gear, gear))
             for i_a in np.flatnonzero(mj.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON):
                 i_t = mj.actuator_trnid[i_a, 0]
@@ -623,7 +647,7 @@ def parse_link(mj, i_l, scale):
                 coef = coefs[joints_idx == i_j]
                 if len(coefs) > 1:
                     gs.logger.warning(f"(MJCF) Approximating tendon by joint actuator for `{j_info['name']}`")
-                gear = mj.actuator_gear[i_a, :1]
+                gear = mj.actuator_gear[actuators_out_idx[i_a], :1]
                 transmissions.append((i_a, gear * coef, gear * np.sign(coef) * np.abs(coefs).sum()))
 
         # An actuator whose force is no affine function of its control and its state is left out, since its parameters
@@ -679,13 +703,15 @@ def parse_link(mj, i_l, scale):
         length_scale = scale if gs_type == gs.JOINT_TYPE.PRISMATIC else 1.0
         for i, (i_a, moment, lever) in enumerate(actuators):
             gain, bias = mj.actuator_gainprm[i_a, 0], mj.actuator_biasprm[i_a, :3].copy()
-            ctrl_range = mj.actuator_ctrlrange[i_a] if mj.actuator_ctrllimited[i_a] else np.array([-np.inf, np.inf])
+            i_ctrl = actuators_ctrl_idx[i_a]
+            is_ctrl_limited = mj.actuator_ctrllimited[i_ctrl]
+            ctrl_range = mj.actuator_ctrlrange[i_ctrl] if is_ctrl_limited else np.array([-np.inf, np.inf])
             is_motor = mj.actuator_biastype[i_a] == mujoco.mjtBias.mjBIAS_NONE
             if is_motor:
                 bias[:] = 0.0
             # Positions and position targets are relative to the neutral position of the joint, and the length and the
             # control of the actuator are absolute.
-            length0 = mj.actuator_length0[i_a]
+            length0 = mj.actuator_length0[actuators_out_idx[i_a]]
             bias[0] += bias[1] * length0 * length_scale
             if not has_pos_feedback[i_a]:
                 bias[1] = 0.0
@@ -703,7 +729,7 @@ def parse_link(mj, i_l, scale):
             j_info["dofs_act_bias"] += dofs_bias * scale**3
 
             force_range = np.array([-np.inf, np.inf])
-            if is_motor and mj.actuator_ctrllimited[i_a]:
+            if is_motor and is_ctrl_limited:
                 # A negative gain swaps the bounds
                 force_range = np.sort(gain * ctrl_range)
             if mj.actuator_forcelimited[i_a]:
@@ -932,16 +958,12 @@ def parse_geom(
     if mj_mat is not None:
         if is_2d_texture and not has_explicit_texcoords:
             render_size = geom_size[:2].copy()
-            if mj_geom.type[0] in (
-                mujoco.mjtGeom.mjGEOM_SPHERE,
-                mujoco.mjtGeom.mjGEOM_CAPSULE,
-                mujoco.mjtGeom.mjGEOM_CYLINDER,
-            ):
+            if gs_type in (gs.GEOM_TYPE.SPHERE, gs.GEOM_TYPE.CAPSULE, gs.GEOM_TYPE.CYLINDER):
                 render_size[1] = render_size[0]
             is_size_finite = render_size > 0
 
             object_xy = mesh_params["vertices"][:, :2].copy()
-            if mj_geom.type[0] != mujoco.mjtGeom.mjGEOM_MESH:
+            if gs_type != gs.GEOM_TYPE.MESH:
                 # Normalize finite primitive axes; true meshes and infinite plane axes remain spatial
                 np.divide(object_xy, render_size, out=object_xy, where=is_size_finite)
 
@@ -984,9 +1006,10 @@ def parse_geom(
         "friction_rolling": mj_geom.friction[2],
         "sol_params": np.concatenate((mj_geom.solref, mj_geom.solimp)),
         "priority": int(mj_geom.priority[0]),
-        # A positive minimum gives two null weights the plain average
-        "solmix": max(mj_geom.solmix[0], mujoco.mjMINVAL),
     }
+    if mujoco.mj_version() < MJ_VERSION_CONTACT_MIXING:
+        # A positive minimum gives two null weights the plain average
+        info["solmix"] = max(mj_geom.solmix[0], mujoco.mjMINVAL)
     # A URDF states neither the density nor the mass of its geoms. A stated mass prevails over the density.
     if mj.nuser_geom:
         density, mass = mj_geom.user
