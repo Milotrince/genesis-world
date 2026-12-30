@@ -1017,7 +1017,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             values=dict(
                 hash_grid=dict(cell_size=self.sph_solver.hash_grid_cell_size, grid_res=self.sph_solver.hash_grid_res),
                 n_local_segments=n_local_segments,
-                angular_response=1.0 if self.rigid_solver.rigid_config.integrator == gs.integrator.Euler else 0.5,
+                angular_response=0.5 if self.rigid_solver.rigid_config.enable_midpoint else 1.0,
                 fixed_cell_size=fixed_cell_size,
             ),
             # The lanes of a subgroup read the segments of one environment side by side
@@ -3939,8 +3939,8 @@ def func_sph_body_motion(
     dt = rigid_info.substep_dt[None]
     gravity = sph_boundaries.links_gravity[i_l, i_b]
     accel = gravity - links_state.cfrc_external_vel[i_l, i_b] / links_state.cinr_mass[i_l, i_b]
-    # Free joints with an offset mass center advance both position and orientation at the midpoint. With a centered
-    # mass, only orientation uses the midpoint.
+    # Under the midpoint rule, free joints with an offset mass center advance both position and orientation at the
+    # midpoint. With a centered mass, only orientation uses the midpoint.
     I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
     response = sph_boundaries.angular_response[None]
     rate = qd.select(links_info.inertial_pos[I_l].norm_sqr() > 0.0, response, 1.0)

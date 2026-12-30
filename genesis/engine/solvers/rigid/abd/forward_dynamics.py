@@ -2514,29 +2514,32 @@ def func_is_midpoint_eligible(
     assembly writes, see is_constrained in rigid/data.py). The flag covers dynamically registered constraints, and
     entities merged at build time via attach fail the tree tests. A constrained link keeps the standard update: the
     solver resolves the constraint impulse at the current configuration, and the discrete free rigid-body equation would
-    count it again. In the MuJoCo compatibility mode, a link with fixed children keeps the standard update.
+    count it again.
     """
+    is_eligible = func_is_free_tree(i_l, i_b, dyn_info, rigid_info, rigid_config)
+    if is_eligible:
+        # The assembly marks the link a constraint acts on, a fixed child included, so the whole root is scanned.
+        for j_l in range(i_l, rigid_info.links_root_end[i_l]):
+            J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+            if dyn_info.links.root_idx[J_l] == i_l and dyn_state.links.is_constrained[j_l, i_b]:
+                is_eligible = False
+    return is_eligible
+
+
+@qd.func
+def func_is_free_tree(i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
+    """Whether the link moves with a free joint alone and no other joint moves its kinematic tree."""
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    is_eligible = False
+    is_free_tree = False
     if dyn_info.links.n_dofs[I_l] == 6 and dyn_info.links.parent_idx[I_l] == -1:
         i_j = dyn_info.links.joint_start[I_l]
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
         i_d_start = dyn_info.links.dof_start[I_l]
-        is_eligible = (
+        is_free_tree = (
             dyn_info.joints.type[I_j] == gs.JOINT_TYPE.FREE
             and rigid_info.dofs_mass_block_end[i_d_start] <= dyn_info.links.dof_end[I_l]
         )
-        if is_eligible:
-            # The assembly marks the link a constraint acts on, a fixed child included, so the whole root is scanned.
-            for j_l in range(i_l, rigid_info.links_root_end[i_l]):
-                J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
-                if dyn_info.links.root_idx[J_l] == i_l and dyn_state.links.is_constrained[j_l, i_b]:
-                    is_eligible = False
-        # MuJoCo integrates a lone link only, so its compatibility mode leaves a composite on the standard update.
-        if qd.static(rigid_config.enable_mujoco_compatibility):
-            if is_eligible and func_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
-                is_eligible = False
-    return is_eligible
+    return is_free_tree
 
 
 @qd.func
@@ -2585,12 +2588,12 @@ def func_midpoint_free_link(
 
     Solves the free rigid-body equation I * (w_next - w) / dt = tau - w_mid x (I * w_mid) for the midpoint angular
     velocity w_mid = (w + w_next) / 2 by Newton iteration with backtracking, in a frame of the link where I is constant:
-    the inertial frame of a lone link, or the link frame of a composite. Outside the MuJoCo compatibility mode,
-    armature, damping and servo gains add to the derivative terms only, along the link axes for the angular DOFs and the
-    world axes for the linear ones. The midpoint rule preserves the quadratic invariants of torque-free tumbling
-    (kinetic energy, squared angular momentum). A center of mass at the joint origin keeps the standard translation
-    update. Otherwise the coupled midpoint center-of-mass velocity has a closed form, with gravity applied in the
-    accelerating frame, and a linear augmentation couples the rotation to it through the origin.
+    the inertial frame of a lone link, or the link frame of a composite. Armature, damping and servo gains add to the
+    derivative terms only, along the link axes for the angular DOFs and the world axes for the linear ones. The midpoint
+    rule preserves the quadratic invariants of torque-free tumbling (kinetic energy, squared angular momentum). A center
+    of mass at the joint origin keeps the standard translation update. Otherwise the coupled midpoint center-of-mass
+    velocity has a closed form, with gravity applied in the accelerating frame, and a linear augmentation couples the
+    rotation to it through the origin.
 
     Autodiff cannot reverse the Newton iteration, so the solve stores the converged velocity and its residual (see
     midpoint_ang in rigid/data.py), from which the variant selected by `is_backward` resumes. Both variants write the
@@ -2600,7 +2603,7 @@ def func_midpoint_free_link(
     midpoint velocity (see func_integrate).
     """
     EPS = rigid_info.EPS[None]
-    # Newton tolerance on the residual, relative to the momentum scale (matching MuJoCo's midpoint integration)
+    # Newton tolerance on the residual, relative to the momentum scale
     tol = gs.qd_float(1e-6) if qd.static(qd.lang.impl.get_runtime().default_fp == qd.f32) else gs.qd_float(1e-13)
     dt = rigid_info.substep_dt[None]
     half_dt_inv = 2.0 / dt
@@ -2627,19 +2630,16 @@ def func_midpoint_free_link(
 
     # Each DOF adds to the joint-space mass its armature and the first-order damping and servo terms of the implicit
     # update (see func_mass_mat_add_diag). The angular ones sit along the link axes and add to the inertia in the
-    # inertial frame, where both are constant. The linear ones sit along the world axes. MuJoCo integrates the inertia
-    # of the links alone here, so its compatibility mode leaves them out.
+    # inertial frame, where both are constant. The linear ones sit along the world axes.
     aug_ang = qd.Matrix.zero(gs.qd_float, 3, 3)
     aug_vel = qd.Vector.zero(gs.qd_float, 3)
-    if qd.static(not rigid_config.enable_mujoco_compatibility):
-        for i in qd.static(range(6)):
-            i_d = i_d_start + i
-            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-            augmentation = dyn_info.dofs.armature[I_d] + dyn_state.dofs.damping_implicit[i_d, i_b] * dt
-            if qd.static(i < 3):
-                aug_vel[i] = augmentation
-            else:
-                aug_ang[i - 3, i - 3] = augmentation
+    for i in qd.static(range(6)):
+        i_d = i_d_start + i
+        augmentation = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=True)
+        if qd.static(i < 3):
+            aug_vel[i] = augmentation
+        else:
+            aug_ang[i - 3, i - 3] = augmentation
     R_inertial = gu.qd_quat_to_R(inertial_quat, EPS)
     inertia_aug = inertia + R_inertial.transpose() @ aug_ang @ R_inertial
 
@@ -2829,14 +2829,96 @@ def func_midpoint_free_link(
 
 
 @qd.func
-def func_midpoint_free_links(
+def func_is_gyroscopic_eligible(
+    i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
+    """Whether MuJoCo adds the gyroscopic derivatives of the link: a free link carrying the whole mass of its root.
+
+    A fixed child without mass keeps the link eligible, and so does a constraint.
+    """
+    is_eligible = func_is_free_tree(i_l, i_b, dyn_info, rigid_info, rigid_config)
+    if is_eligible:
+        for j_l in range(i_l + 1, rigid_info.links_root_end[i_l]):
+            J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+            # The build raises the mass of a link without any to EPS
+            if dyn_info.links.root_idx[J_l] == i_l and dyn_info.links.inertial_mass[J_l] > rigid_info.EPS[None]:
+                is_eligible = False
+    return is_eligible
+
+
+@qd.func
+def func_gyroscopic_free_link(
+    i_l: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
+    """Compute the acceleration of a free link with its bias force linearly implicit in the velocity.
+
+    Solves (M + h * D + h * dc/dv) * a = f for the acceleration a, with M the mass matrix, D the damping and servo
+    gains, f the total force, constraint forces included, and c(v) the bias force. This matches MuJoCo's gyroscopic
+    derivatives of free bodies.
+    """
+    dt = rigid_info.substep_dt[None]
+    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+    i_d_start = dyn_info.links.dof_start[I_l]
+    mass = dyn_info.links.inertial_mass[I_l]
+    com = dyn_info.links.inertial_pos[I_l]
+    R = gu.qd_quat_to_R(dyn_state.links.quat[i_l, i_b], rigid_info.EPS[None])
+    R_inertial = gu.qd_quat_to_R(dyn_info.links.inertial_quat[I_l], rigid_info.EPS[None])
+    inertia = R_inertial @ dyn_info.links.inertial_i[I_l] @ R_inertial.transpose()
+
+    w = qd.Vector.zero(gs.qd_float, 3)
+    force_vel = qd.Vector.zero(gs.qd_float, 3)
+    force_ang = qd.Vector.zero(gs.qd_float, 3)
+    A_vel_inv = qd.Matrix.zero(gs.qd_float, 3, 3)
+    A_ang_vel = qd.Matrix.zero(gs.qd_float, 3, 3)
+    A_ang = qd.Matrix.zero(gs.qd_float, 3, 3)
+    for i in qd.static(range(3)):
+        i_d_vel = i_d_start + i
+        i_d_ang = i_d_start + 3 + i
+        w[i] = dyn_state.dofs.vel[i_d_ang, i_b]
+        force_vel[i] = dyn_state.dofs.force[i_d_vel, i_b]
+        force_ang[i] = dyn_state.dofs.force[i_d_ang, i_b]
+        for j in qd.static(range(3)):
+            A_ang_vel[i, j] = rigid_info.mass_mat[i_d_ang, i_d_start + j, i_b]
+            # The assembly only writes the lower triangle
+            A_ang[i, j] = rigid_info.mass_mat[i_d_start + 3 + qd.max(i, j), i_d_start + 3 + qd.min(i, j), i_b]
+        diag_vel = rigid_info.mass_mat[i_d_vel, i_d_vel, i_b]
+        # The mass matrix of the approximate integrator already holds the damping term
+        if qd.static(rigid_config.integrator != gs.integrator.approximate_implicitfast):
+            diag_vel = diag_vel + dyn_state.dofs.damping_implicit[i_d_vel, i_b] * dt
+            A_ang[i, i] = A_ang[i, i] + dyn_state.dofs.damping_implicit[i_d_ang, i_b] * dt
+        A_vel_inv[i, i] = 1.0 / diag_vel
+
+    # The angular dofs are expressed in the link frame and the linear ones in the world frame. With s the center of mass
+    # in the link frame, the velocity products are the force m * R * (w x (w x s)) and the torque
+    # m * s x (w x (w x s)) + w x (I * w).
+    skew_com = gu.qd_vec_to_skew(com)
+    d_a_rel_d_w = w.outer_product(com) + w.dot(com) * qd.Matrix.identity(gs.qd_float, 3) - 2.0 * com.outer_product(w)
+    d_torque_d_w = mass * skew_com @ d_a_rel_d_w + gu.qd_vec_to_skew(w) @ inertia - gu.qd_vec_to_skew(inertia @ w)
+    A_vel_ang = A_ang_vel.transpose() + dt * mass * R @ d_a_rel_d_w
+    A_ang = A_ang + dt * d_torque_d_w
+
+    # Eliminate the linear dofs, whose block is diagonal
+    A_schur = A_ang - A_ang_vel @ A_vel_inv @ A_vel_ang
+    acc_ang = A_schur.inverse() @ (force_ang - A_ang_vel @ (A_vel_inv @ force_vel))
+    acc_vel = A_vel_inv @ (force_vel - A_vel_ang @ acc_ang)
+    for i in qd.static(range(3)):
+        dyn_state.dofs.acc[i_d_start + i, i_b] = acc_vel[i]
+        dyn_state.dofs.acc[i_d_start + 3 + i, i_b] = acc_ang[i]
+
+
+@qd.func
+def func_integrate_free_links(
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_backward: qd.template(),
 ):
-    """Run the midpoint integration of every awake free link eligible for it (see func_midpoint_free_link)."""
+    """Compute the acceleration of every awake free link whose velocity products are taken implicitly.
+
+    These are the links eligible for the midpoint rule (see func_midpoint_free_link), or for the gyroscopic derivatives
+    of MuJoCo in its compatibility mode (see func_gyroscopic_free_link).
+    """
     # Only the root of a moving tree can be a standalone free link
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_t, i_b in qd.ndrange(
@@ -2846,8 +2928,12 @@ def func_midpoint_free_links(
     ):
         if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
             i_l = rigid_info.trees_root_idx[i_t]
-            if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
-                func_midpoint_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
+            if qd.static(rigid_config.enable_gyroscopic_derivatives):
+                if func_is_gyroscopic_eligible(i_l, i_b, dyn_info, rigid_info, rigid_config):
+                    func_gyroscopic_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
+            else:
+                if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
+                    func_midpoint_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
 @qd.func
@@ -2872,11 +2958,11 @@ def func_integrate(
         for i_b in range(rigid_info.is_hibernated_mass_mat_updated.shape[0]):
             rigid_info.is_hibernated_mass_mat_updated[i_b] = True
 
-    # Standalone free links advance with the implicit midpoint rule under the velocity-implicit integrators. It gives
-    # their acceleration, from which the velocity advances as for any other DOF, while their position advances with the
-    # midpoint velocity.
-    if qd.static(rigid_config.integrator != gs.integrator.Euler):
-        func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
+    # Standalone free links take their velocity products implicitly under the velocity-implicit integrators. This gives
+    # their acceleration, from which the velocity advances as for any other DOF. Under the midpoint rule, their position
+    # advances with the midpoint velocity.
+    if qd.static(rigid_config.enable_midpoint or rigid_config.enable_gyroscopic_derivatives):
+        func_integrate_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
     # FIXME: quadrants#1292 - 2D struct-for demotes reverse-mode atomic_add on direct (i_d, i_b) accesses.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -2906,11 +2992,11 @@ def func_integrate(
             i_q_start = dyn_info.joints.q_start[I_j]
             i_d_start = dyn_info.joints.dof_start[I_j]
 
-            # A free link integrated with the midpoint rule moves with its midpoint velocity, its translation too unless its
-            # center of mass sits at its joint origin (see func_midpoint_free_link)
+            # A free link integrated with the midpoint rule moves with its midpoint velocity, its translation too unless
+            # its center of mass sits at its joint origin (see func_midpoint_free_link)
             is_midpoint_ang = False
             is_midpoint_vel = False
-            if qd.static(rigid_config.integrator != gs.integrator.Euler):
+            if qd.static(rigid_config.enable_midpoint):
                 if joint_type == gs.JOINT_TYPE.FREE:
                     if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                         is_midpoint_ang = True
@@ -3120,6 +3206,11 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
         if qd.static(not rigid_config.enable_mujoco_compatibility or rigid_config.integrator == gs.integrator.Euler):
             if is_solved:
                 is_solved = func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info)
+        if qd.static(rigid_config.enable_gyroscopic_derivatives):
+            # func_gyroscopic_free_link gives the acceleration of these links, damping included
+            if is_solved:
+                i_l = rigid_info.trees_root_idx[i_t]
+                is_solved = not func_is_gyroscopic_eligible(i_l, i_b, dyn_info, rigid_info, rigid_config)
         if is_solved:
             i_d_tree_start = rigid_info.trees_dof_start[i_t]
             i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]

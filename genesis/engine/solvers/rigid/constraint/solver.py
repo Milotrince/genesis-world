@@ -1542,7 +1542,7 @@ def func_clear_links_constrained(links_state: LinksState, rigid_config: qd.templ
 
 @qd.func
 def func_mark_link_constrained(i_l: int, i_b: int, links_state: LinksState):
-    """Mark a link involved in a constraint for the substep, which keeps a free link on the standard update (see
+    """Mark a link involved in a constraint for the substep, which excludes a free link from the midpoint rule (see
     func_is_midpoint_eligible)."""
     links_state.is_constrained[i_l, i_b] = True
 
@@ -6428,14 +6428,9 @@ def func_solve_init_post(
     for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static((1, 0) if rigid_config.enable_constraint_env_first else None)):
         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
 
-    if qd.static(
-        not rigid_config.requires_grad
-        and not rigid_config.enable_mujoco_compatibility
-        and not rigid_config.has_per_env_solve_seed
-    ):
+    if qd.static(not rigid_config.requires_grad and not rigid_config.has_per_env_solve_seed):
         # The certificate uses the seed gradient, so func_solve_seed_per_env checks its own seed.
         # A differentiable forward solve first tests convergence after a line search.
-        # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively.
         if qd.static(rigid_config.enable_cooperative_constraint_kernels):
             BLOCK_DIM = qd.static(32)
             qd.loop_config(name="certify_converged", block_dim=BLOCK_DIM)
@@ -6610,7 +6605,7 @@ def func_solve_seed_per_env(
     func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
     for i_d in range(n_dofs):
         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
-    if qd.static(not rigid_config.requires_grad and not rigid_config.enable_mujoco_compatibility):
+    if qd.static(not rigid_config.requires_grad):
         # Certificate gating: see kernel_solve_init.
         constraint_state.is_improved[i_b] = linesearch.func_exit_islands_serial_per_env(
             i_b, island_state, constraint_state, rigid_info, rigid_config, certify=True

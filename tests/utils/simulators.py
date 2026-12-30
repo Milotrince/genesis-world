@@ -61,13 +61,7 @@ def build_mujoco_sim(
     model.opt.disableflags &= ~np.uint32(mujoco.mjtDisableBit.mjDSBL_EULERDAMP)
     model.opt.disableflags &= ~np.uint32(mujoco.mjtDisableBit.mjDSBL_REFSAFE)
     model.opt.disableflags &= ~np.uint32(mujoco.mjtDisableBit.mjDSBL_GRAVITY)
-    # Keep midpoint integration of standalone free bodies enabled on the MuJoCo side: Genesis implements it under
-    # the implicitfast integrator, and the consistency tests are its test coverage.
     model.opt.enableflags &= ~np.uint32(mujoco.mjtEnableBit.mjENBL_INVDISCRETE)
-    # MuJoCo's mesh processing leaves sub-epsilon center-of-mass residuals in body_ipos while Genesis re-centers
-    # meshes exactly. Midpoint integration branches on an exact ipos == 0 test, so the residuals would silently
-    # route the two engines through different update rules; canonicalize the dust to zero.
-    model.body_ipos[np.abs(model.body_ipos) < 1e-12] = 0.0
     align_mujoco_invweight0(model)
     if native_ccd:
         model.opt.disableflags &= ~np.uint32(mujoco.mjtDisableBit.mjDSBL_NATIVECCD)
@@ -169,10 +163,6 @@ def build_genesis_sim(
         link.desc.invweight[:] = -1
     for joint in scene.rigid_solver.joints:
         joint.desc.dofs_invweight[:] = -1
-
-    # Canonicalize mesh center-of-mass dust to zero: see the matching body_ipos normalization in build_mujoco_sim.
-    for link in scene.rigid_solver.links:
-        link.desc.inertial_pos[np.abs(link.desc.inertial_pos) < 1e-12] = 0.0
 
     scene.build()
 

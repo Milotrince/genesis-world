@@ -432,6 +432,7 @@ class KinematicSolver(Solver):
             batch_dofs_info=self._options.batch_dofs_info,
             batch_joints_info=self._options.batch_joints_info,
             enable_mujoco_compatibility=False,
+            enable_gyroscopic_derivatives=False,
             enable_elliptic_friction=False,
             enable_signorini_contact=False,
             enable_multi_contact=False,
