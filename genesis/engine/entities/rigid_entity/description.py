@@ -71,6 +71,8 @@ PRIMITIVE_GEOM_TYPES = (
 DEFAULT_FRICTION = 1.0
 DEFAULT_FRICTION_TORSIONAL = 0.005
 DEFAULT_FRICTION_ROLLING = 0.0001
+# Smallest condim from which each coefficient applies to a contact (see 'RigidGeomDescription')
+FRICTION_MIN_CONDIM = {"friction": 3, "friction_torsional": 4, "friction_rolling": 6}
 
 
 @dataclass(kw_only=True)
@@ -162,6 +164,14 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     the ones the geom is built with, the material's where it states them and the asset's otherwise. What an asset
     states before any of that is resolved travels as parsed info, which is where the post-processing options live.
 
+    Where two geoms of different 'priority' collide, the one of higher priority gives the contact its friction and its
+    solver parameters. Geoms of equal priority average their solver parameters with the weights 'solmix', and the
+    contact takes the larger of each friction coefficient. Solver parameters stating a stiffness and a damping directly
+    take the smaller of each value instead of the average.
+
+    'condim' states which coefficients apply: none for 1, the sliding one from 3, the torsional one from 4 and the
+    rolling one from 6. A contact takes the larger 'condim' of two geoms of equal priority.
+
     'density' is the density of this geometry alone, which the link inertial is resolved against. It is None where
     neither the asset nor the material states one, leaving the geom to take the density of its entity.
 
@@ -184,6 +194,9 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     assets: "tuple[mu.GeomAsset, ...]"
     # Whether the contacts of the geom are drawn as markers (see 'gs.options.Geom.visualize_contact')
     visualize_contact: bool = False
+    condim: int = 6
+    priority: int = 0
+    solmix: float = 1.0
 
 
 @dataclass
@@ -193,6 +206,10 @@ class RigidJointDescription:
     The type gives the number of generalized coordinates and of degrees of freedom the joint holds, and construction
     sizes every per-degree-of-freedom quantity the asset leaves unset from that number, the motion axes of a free
     joint and of a fixed one included.
+
+    'limit_margin' is the distance to a limit from which the limit pushes the joint back. 'dofs_rest_pos' is the
+    position at which the spring of a revolute or prismatic joint is at rest, relative to the neutral position. A
+    position target is clamped to 'dofs_ctrl_range'.
     """
 
     name: str
@@ -203,6 +220,7 @@ class RigidJointDescription:
     quat: np.ndarray = field(default_factory=gu.identity_quat)
     init_qpos: np.ndarray | None = None
     sol_params: np.ndarray | None = None
+    limit_margin: float = 0.0
     dofs_motion_ang: np.ndarray | None = None
     dofs_motion_vel: np.ndarray | None = None
     dofs_limit: np.ndarray | None = None
@@ -210,10 +228,12 @@ class RigidJointDescription:
     dofs_invweight: np.ndarray | None = None
     dofs_frictionloss: np.ndarray | None = None
     dofs_stiffness: np.ndarray | None = None
+    dofs_rest_pos: np.ndarray | None = None
     dofs_damping: np.ndarray | None = None
     dofs_armature: np.ndarray | None = None
     dofs_act_gain: np.ndarray | None = None
     dofs_act_bias: np.ndarray | None = None
+    dofs_ctrl_range: np.ndarray | None = None
     dofs_force_range: np.ndarray | None = None
 
     def __post_init__(self):
@@ -232,6 +252,8 @@ class RigidJointDescription:
             self.dofs_limit = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
         if self.dofs_vel_limit is None:
             self.dofs_vel_limit = np.full(self.n_dofs, np.inf)
+        if self.dofs_ctrl_range is None:
+            self.dofs_ctrl_range = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
         if self.dofs_force_range is None:
             self.dofs_force_range = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
         if self.dofs_act_bias is None:
@@ -242,6 +264,8 @@ class RigidJointDescription:
             self.dofs_frictionloss = np.zeros(self.n_dofs)
         if self.dofs_stiffness is None:
             self.dofs_stiffness = np.zeros(self.n_dofs)
+        if self.dofs_rest_pos is None:
+            self.dofs_rest_pos = np.zeros(self.n_dofs)
         if self.dofs_damping is None:
             self.dofs_damping = np.zeros(self.n_dofs)
         if self.dofs_armature is None:
@@ -281,6 +305,7 @@ class RigidLinkDescription(KinematicLinkDescription):
     nothing, until an attach sets it moving or the build resolves it. The inverse weight holds the asset value, zeros
     for a link the world carries, or the sentinel '-1.0', which the solver's refresh completes at build.
 
+    'gravity_compensation' is the fraction of the weight of the link that an upward force at its center of mass cancels.
     'contact_exclusions' names the links of the entity this one never collides with, whatever the collision bitmasks of
     their geoms.
     """
@@ -290,6 +315,7 @@ class RigidLinkDescription(KinematicLinkDescription):
     inertia: np.ndarray | None
     mass: float | None
     invweight: np.ndarray
+    gravity_compensation: float = 0.0
     geoms: list[RigidGeomDescription] = field(default_factory=list)
     contact_exclusions: list[str] = field(default_factory=list)
 
@@ -332,6 +358,7 @@ class RigidVariantLinkDescription(KinematicVariantLinkDescription):
     inertial_pos: np.ndarray
     inertial_quat: np.ndarray
     inertia: np.ndarray
+    gravity_compensation: float = 0.0
     geoms: list[RigidGeomDescription] = field(default_factory=list)
     contact_exclusions: list[str] = field(default_factory=list)
 
@@ -1075,9 +1102,19 @@ class KinematicEntityDescription(EntityDescription):
         #   root to first articulated body.
         # * Our legacy parser adds a root 'world' link if the root joint is not a fixed joint in file morph.
         # Remove this virtual world link if the child has a free joint (the free joint absorbs the full pose into
-        # 'init_qpos' regardless of pos/quat), or if the child has an identity transform.
+        # 'init_qpos' regardless of pos/quat), or if the child has an identity transform. An equality constraint tying a
+        # link to the world refers to it, so it is kept then.
         base_j_info, base_g_info = links_j_infos[0], links_g_infos[0]
-        if len(l_infos) > 1 and (sum(j_info["n_dofs"] for j_info in base_j_info) == 0) and not base_g_info:
+        is_world_constrained = any(
+            eq_info["type"] != EQUALITY_TYPE.JOINT and l_infos[0]["name"] in eq_info["objs_name"]
+            for eq_info in eqs_info
+        )
+        if (
+            len(l_infos) > 1
+            and (sum(j_info["n_dofs"] for j_info in base_j_info) == 0)
+            and not base_g_info
+            and not is_world_constrained
+        ):
             child_has_freejoint = any(j_info["type"] == gs.JOINT_TYPE.FREE for j_info in links_j_infos[1])
             child_is_identity = np.allclose(l_infos[1]["pos"], 0.0, rtol=0.0, atol=POSE_EPS) and np.allclose(
                 l_infos[1]["quat"], (1.0, 0.0, 0.0, 0.0), rtol=0.0, atol=POSE_EPS
@@ -1255,6 +1292,14 @@ class KinematicEntityDescription(EntityDescription):
 
         # Exclude joints with 0 dofs to align with Mujoco
         links_j_infos = [[j_info for j_info in link_j_infos if j_info["n_dofs"] > 0] for link_j_infos in links_j_infos]
+
+        # A geom stating its mass takes the density giving that mass to its geometry. A geom spanning no volume has no
+        # mass to give, and one stating a null mass has none whatever its volume.
+        for g_info in chain.from_iterable(links_g_infos):
+            mass = g_info.pop("mass", None)
+            if mass is not None:
+                volume = compose_inertial_from_g_infos([g_info], rho=1.0).mass if mass > 0.0 else 0.0
+                g_info["density"] = mass / volume if volume > 0.0 else 0.0
 
         # The names from the tree root down to each link, for 'gs.indices.Link'. Every parent precedes its children.
         for l_info in l_infos:
@@ -1739,6 +1784,9 @@ class RigidEntityDescription(KinematicEntityDescription):
         inertial = finalize_inertial(
             mass, com, quat, inertia, *inertial_info.hint, clamp_min_mass=not is_link_fixed(self.links, i_link)
         )
+        gravity_compensation = self.spec.material.gravity_compensation
+        if gravity_compensation is None:
+            gravity_compensation = 0.0 if v_l_info is None else v_l_info.get("gravity_compensation", 0.0)
         return RigidVariantLinkDescription(
             pos=link_pos,
             quat=link_quat,
@@ -1748,6 +1796,7 @@ class RigidEntityDescription(KinematicEntityDescription):
             inertial_pos=inertial.com,
             inertial_quat=inertial.quat,
             inertia=inertial.inertia,
+            gravity_compensation=gravity_compensation,
             geoms=self._describe_geoms(cg_infos),
             contact_exclusions=[] if v_l_info is None else v_l_info.get("contact_exclusions", []),
         )
@@ -1831,6 +1880,14 @@ class RigidEntityDescription(KinematicEntityDescription):
                 for link_g_infos in links_g_infos:
                     for g_info in link_g_infos:
                         g_info.pop(asset_name, None)
+        geoms_coefficients = [
+            {
+                "friction": self.spec.material.friction,
+                "friction_torsional": self.spec.material.friction_torsional,
+                "friction_rolling": self.spec.material.friction_rolling,
+            }
+            for _ in cg_infos
+        ]
         patches = [patch for patch in self.spec.patches if isinstance(patch.options, gs.options.Geom)]
         if patches:
             fields_patch_idx = resolve_patches_fields(
@@ -1851,6 +1908,8 @@ class RigidEntityDescription(KinematicEntityDescription):
                 for i_g in np.flatnonzero(geoms_patch_idx >= 0):
                     value = patches_values[geoms_patch_idx[i_g]][name]
                     g_info = cg_infos[i_g]
+                    if name in FRICTION_MIN_CONDIM:
+                        geoms_coefficients[i_g][name] = value
                     if value is not None:
                         g_info[name] = value
                     elif name == "visualize_contact":
@@ -1866,6 +1925,13 @@ class RigidEntityDescription(KinematicEntityDescription):
                         # The coefficient of the asset, or the solver default when it states none
                         asset_value = geoms_asset_values[i_g][name]
                         g_info[name] = default_coefficients[name] if asset_value is None else asset_value
+        # A coefficient set by the user applies, whatever the condim the asset states
+        for g_info, coefficients in zip(cg_infos, geoms_coefficients):
+            if "condim" in g_info:
+                for name, min_condim in FRICTION_MIN_CONDIM.items():
+                    coefficient = coefficients[name]
+                    if coefficient is not None and (name == "friction" or coefficient > 0.0):
+                        g_info["condim"] = max(g_info["condim"], min_condim)
         super()._resolve_geoms_values(morph, links_path, links_g_infos, resolution)
 
     def _resolve_inertial(
@@ -1916,6 +1982,10 @@ class RigidEntityDescription(KinematicEntityDescription):
                 coefficient = g_info.get(name, material_coefficient)
                 coefficients.append(default_coefficient if coefficient is None else coefficient)
             friction, friction_torsional, friction_rolling = coefficients
+            # An asset that states no condim applies the coefficients that are not null
+            condim = g_info.get("condim")
+            if condim is None:
+                condim = 6 if friction_rolling > 0.0 else 4 if friction_torsional > 0.0 else 3
             cg_descs.append(
                 RigidGeomDescription(
                     pos=g_info.get("pos", gu.zero_pos()),
@@ -1930,6 +2000,9 @@ class RigidEntityDescription(KinematicEntityDescription):
                     friction_torsional=friction_torsional,
                     friction_rolling=friction_rolling,
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
+                    condim=condim,
+                    priority=g_info.get("priority", 0),
+                    solmix=g_info.get("solmix", 1.0),
                     assets=g_info["assets"],
                     visualize_contact=g_info.get("visualize_contact", self.spec.visualize_contact),
                     sdf=SignedDistanceFieldDescription.from_geometry(
@@ -2053,6 +2126,10 @@ class RigidEntityDescription(KinematicEntityDescription):
         elif invweight is None:
             invweight = np.full((2,), fill_value=-1.0, dtype=gs.np_float)
 
+        gravity_compensation = self.spec.material.gravity_compensation
+        if gravity_compensation is None:
+            gravity_compensation = l_info.get("gravity_compensation", 0.0)
+
         return RigidLinkDescription(
             name=l_info["name"],
             parent_idx=l_info["parent_idx"],
@@ -2070,6 +2147,7 @@ class RigidEntityDescription(KinematicEntityDescription):
             inertia=inertial.inertia,
             mass=inertial.mass,
             invweight=invweight,
+            gravity_compensation=gravity_compensation,
             geoms=self._describe_geoms(cg_infos),
             contact_exclusions=l_info.get("contact_exclusions", []),
         )

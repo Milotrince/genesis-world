@@ -437,6 +437,25 @@ def kernel_set_sol_params(
 
 
 @qd.kernel(fastcache=True)
+def kernel_lift_dofs_ctrl_range(
+    dofs_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    dyn_info: DynInfo,
+    rigid_config: qd.template(),
+):
+    """Leave the position targets of the given dofs unbounded."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    if qd.static(rigid_config.batch_dofs_info):
+        for i_d_, i_b_ in qd.ndrange(
+            dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.dofs.ctrl_range))
+        ):
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_], envs_idx[i_b_]] = qd.Vector([-qd.math.inf, qd.math.inf])
+    else:
+        for i_d_ in range(dofs_idx.shape[0]):
+            dyn_info.dofs.ctrl_range[dofs_idx[i_d_]] = qd.Vector([-qd.math.inf, qd.math.inf])
+
+
+@qd.kernel(fastcache=True)
 def kernel_set_dofs_kp(
     dofs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),

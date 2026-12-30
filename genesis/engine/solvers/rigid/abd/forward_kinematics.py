@@ -792,9 +792,9 @@ def func_update_acc_link(
     The acceleration of link i_l of env i_b follows from the acceleration of its parent and the velocities and
     accelerations of its dofs.
 
-    The bias pass starts each root at the negative of the gravity left uncompensated by its entity. It supplies
-    the link forces. After the solve, update_cacc propagates the actual acceleration from a stationary parent.
-    Each pass needs its own parent acceleration to be current.
+    The bias pass starts each root at the negative of gravity, which each link compensates on its own mass (see
+    func_link_force). It supplies the link forces. After the solve, update_cacc propagates the actual acceleration from
+    a stationary parent. Each pass needs its own parent acceleration to be current.
     """
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_pl = dyn_info.links.parent_idx[I_l]
@@ -812,8 +812,7 @@ def func_update_acc_link(
             vel_p = dyn_state.links.cd_vel[i_pl, i_b] + ang_p.cross(cpos_p)
             cacc_vel = dyn_state.links.acc_lin[i_pl, i_b] - cacc_ang.cross(cpos_p) - ang_p.cross(vel_p)
     elif is_root:
-        i_e = dyn_info.links.entity_idx[I_l]
-        cacc_vel = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
+        cacc_vel = -rigid_info.gravity[i_b]
     else:
         cacc_vel = dyn_state.links.cdd_vel[i_pl, i_b]
         cacc_ang = dyn_state.links.cdd_ang[i_pl, i_b]
@@ -995,14 +994,18 @@ def func_update_cartesian_space_root(
 
 
 @qd.func
-def func_link_force(i_l: int, i_b: int, dyn_state: DynState):
+def func_link_force(
+    i_l: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
     """Return the angular and linear force of one link alone, from its inertia, velocity and bias acceleration plus the
     forces applied, about the center of mass of its root."""
+    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+    gravity_compensated = rigid_info.gravity[i_b] * dyn_info.links.gravity_compensation[I_l]
     f1_ang, f1_vel = gu.inertial_mul(
         dyn_state.links.cinr_pos[i_l, i_b],
         dyn_state.links.cinr_inertial[i_l, i_b],
         dyn_state.links.cinr_mass[i_l, i_b],
-        dyn_state.links.cdd_vel[i_l, i_b],
+        dyn_state.links.cdd_vel[i_l, i_b] + gravity_compensated,
         dyn_state.links.cdd_ang[i_l, i_b],
     )
     f2_ang, f2_vel = gu.inertial_mul(
@@ -1125,7 +1128,7 @@ def func_sweep_links_by_level(
                             crb_inertial = dyn_state.links.cinr_inertial[i_l, i_b]
                             crb_mass = dyn_state.links.cinr_mass[i_l, i_b]
                             crb_pos = dyn_state.links.cinr_pos[i_l, i_b]
-                            f_ang, f_vel = func_link_force(i_l, i_b, dyn_state)
+                            f_ang, f_vel = func_link_force(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
                             j_l_start = rigid_info.links_child_start[i_l]
                             for j_l_ in range(rigid_info.links_child_start[i_l + 1] - j_l_start):
                                 j_l = rigid_info.links_child_idx[j_l_start + j_l_]

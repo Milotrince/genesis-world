@@ -831,7 +831,10 @@ def kernel_manual_forward_dynamics_without_qacc_bw(
         cinr_mass = dyn_state.links.cinr_mass[i_l, i_b]
         cd_vel = dyn_state.links.cd_vel[i_l, i_b]
         cd_ang = dyn_state.links.cd_ang[i_l, i_b]
-        cdd_vel = dyn_state.links.cdd_vel[i_l, i_b]
+        # The force compensating the weight of the link adds up to its bias acceleration (see func_link_force)
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        gravity_compensated = rigid_info.gravity[i_b] * dyn_info.links.gravity_compensation[I_l]
+        cdd_vel = dyn_state.links.cdd_vel[i_l, i_b] + gravity_compensated
         cdd_ang = dyn_state.links.cdd_ang[i_l, i_b]
 
         f2_ang, f2_vel = gu.inertial_mul(cinr_pos, cinr_inertial, cinr_mass, cd_vel, cd_ang)

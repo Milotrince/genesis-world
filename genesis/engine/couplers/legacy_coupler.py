@@ -2396,7 +2396,7 @@ def kernel_prepare_sph_boundaries(
             i_e = links_info.entity_idx[I_l]
             acceleration = qd.Vector.zero(gs.qd_float, 3)
             if links_info.n_dofs[I_l] == 6 and entities_info.link_end[i_e] == entities_info.link_start[i_e] + 1:
-                acceleration = rigid_info.gravity[i_b] * (1.0 - entities_info.gravity_compensation[i_e])
+                acceleration = rigid_info.gravity[i_b] * (1.0 - links_info.gravity_compensation[I_l])
             sph_boundaries.links_gravity[i_l, i_b] = acceleration
     for i_wp, i_lane in qd.ndrange(n_envs * sph_state.particles.pos.shape[0], N_PARTICLE_LANES):
         n_particles = sph_state.particles.pos.shape[0]

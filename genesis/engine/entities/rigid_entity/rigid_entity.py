@@ -2456,6 +2456,9 @@ class RigidEntity(KinematicEntity):
         """
         Set the entity's dofs' positional gains for the PD controller.
 
+        The position targets become joint positions, so any range the asset states for the targets of its own actuators
+        no longer applies to these dofs.
+
         Parameters
         ----------
         kp : array_like
@@ -2587,7 +2590,7 @@ class RigidEntity(KinematicEntity):
     @gs.assert_built
     def set_dofs_stiffness(self, stiffness, dofs_idx_local=None, envs_idx=None):
         """
-        Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward its neutral position.
+        Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward its rest position.
 
         The three dofs of a ball joint make one spring, which pulls its orientation back along the shortest rotation to
         the neutral one. It is meant for deflections well below half a turn. A physical spring keeps winding up past
@@ -2723,6 +2726,10 @@ class RigidEntity(KinematicEntity):
         """
         Set the position controller's target position for the entity's dofs. The controller is a proportional term
         plus a velocity damping term (virtual friction).
+
+        An actuator with a position or velocity feedback loaded from an MJCF file clamps its target to its control range.
+        Setting the gains of the dof ('set_dofs_kp', 'set_dofs_act_gain', 'set_dofs_act_bias') lifts that range, since
+        it redefines the target. The force range of the dof still applies.
 
         Parameters
         ----------
@@ -3043,8 +3050,8 @@ class RigidEntity(KinematicEntity):
         Gravity contributes ``-sum_i(m_i * g^T * p_i)`` over the links of the entity free to move, where ``p_i`` is the
         center-of-mass position of link *i* and ``g`` is the gravity vector obtained from the solver. Its joint springs
         contribute ``0.5 * sum_d(stiffness_d * (q_d - q0_d)^2)``, the elastic energy stored by holding each DOF away
-        from its neutral position. The deflection of the three DOFs of a ball joint is the rotation vector from its
-        neutral orientation.
+        from the rest position of its spring. The deflection of the three DOFs of a ball joint is the rotation vector
+        from its neutral orientation. The work of the gravity compensation is left out.
 
         Parameters
         ----------
@@ -3502,8 +3509,13 @@ class RigidEntity(KinematicEntity):
 
     @property
     def gravity_compensation(self):
-        """Apply a force to compensate gravity. A value of 1 will make a zero-gravity behavior. Default to 0"""
-        return self.material.gravity_compensation
+        """The fraction of the weight that the material of the entity cancels on every link.
+
+        A value of 1 gives a zero-gravity behavior. It is 0 when the material states none, in which case each link takes
+        the compensation of its asset.
+        """
+        gravity_compensation = self.material.gravity_compensation
+        return 0.0 if gravity_compensation is None else gravity_compensation
 
     @property
     def vert_start(self):
