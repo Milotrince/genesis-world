@@ -279,10 +279,8 @@ def get_mujoco_midpoint_dofs_mask(mj_sim):
             if (geom_a >= 0 and model.geom_bodyid[geom_a] == i_b) or (geom_b >= 0 and model.geom_bodyid[geom_b] == i_b):
                 is_constrained = True
         for i_e in range(model.neq):
-            if not data.eq_active[i_e] or model.eq_type[i_e] not in (
-                mujoco.mjtEq.mjEQ_CONNECT,
-                mujoco.mjtEq.mjEQ_WELD,
-            ):
+            is_connect_or_weld = np.isin(model.eq_type[i_e], (mujoco.mjtEq.mjEQ_CONNECT, mujoco.mjtEq.mjEQ_WELD))
+            if not data.eq_active[i_e] or not is_connect_or_weld:
                 continue
             obj1, obj2 = model.eq_obj1id[i_e], model.eq_obj2id[i_e]
             if model.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_SITE:
@@ -484,6 +482,14 @@ def check_mujoco_model_consistency(
     )
     assert_allclose(gs_eq_solparams, mj_eq_solparams, tol=tol)
 
+    # The statistic of the MuJoCo model may date from its compilation, before any change made to the masses since then
+    mj_data0 = mujoco.MjData(mj_sim.model)
+    mujoco.mj_forward(mj_sim.model, mj_data0)
+    mj_mass_mat0 = np.zeros((mj_sim.model.nv, mj_sim.model.nv))
+    mujoco.mj_fullM(mj_sim.model, mj_data0, mj_mass_mat0)
+    gs_meaninertia = qd_to_numpy(gs_sim.rigid_solver.meaninertia)[0]
+    assert_allclose(gs_meaninertia, np.diag(mj_mass_mat0).mean(), tol=tol)
+
     gs_joint_margin = qd_to_numpy(gs_sim.rigid_solver.dyn_info.joints.limit_margin)
     assert_allclose(gs_joint_margin[gs_joints_idx], mj_sim.model.jnt_margin[mj_joints_idx], tol=tol)
     gs_dofs_start = qd_to_numpy(gs_sim.rigid_solver.dyn_info.joints.dof_start)[gs_joints_idx]
@@ -496,8 +502,7 @@ def check_mujoco_model_consistency(
     # actuator (position control)
     for v in mj_sim.model.actuator_dyntype:
         assert v == mujoco.mjtDyn.mjDYN_NONE
-    for v in mj_sim.model.actuator_biastype:
-        assert v in (mujoco.mjtBias.mjBIAS_AFFINE, mujoco.mjtBias.mjBIAS_NONE)
+    assert np.isin(mj_sim.model.actuator_biastype, (mujoco.mjtBias.mjBIAS_AFFINE, mujoco.mjtBias.mjBIAS_NONE)).all()
 
     # The length and the velocity that an actuator feeds back are those of the joint times the gear
     gs_act_gain = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_gain)
@@ -618,10 +623,6 @@ def check_mujoco_data_consistency(
     mj_mass_mat = np.zeros((mj_sim.model.nv, mj_sim.model.nv))
     mujoco.mj_fullM(mj_sim.model, mj_sim.data, mj_mass_mat)
     assert_allclose(gs_mass_mat[gs_dofs_idx][:, gs_dofs_idx], mj_mass_mat[mj_dofs_idx][:, mj_dofs_idx], tol=tol)
-
-    gs_meaninertia = qd_to_numpy(gs_sim.rigid_solver.meaninertia)[0]
-    mj_meaninertia = mj_sim.model.stat.meaninertia
-    assert_allclose(gs_meaninertia, mj_meaninertia, tol=tol)
 
     # Pre-constraint so-called bias forces in configuration space. The bias force of a fast articulated chain reaches
     # hundreds of newtons and its rounding floor scales with that magnitude, surfacing after cancellation as absolute

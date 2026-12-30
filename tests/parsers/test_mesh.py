@@ -11,6 +11,7 @@ import trimesh
 from PIL import Image
 
 import coacd
+import mujoco
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -884,12 +885,14 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
         expected_object_relative_uvs.append(np.column_stack((object_xy[:, 0] - 0.5, -1.25 * object_xy[:, 1] - 0.5)))
     assert_allclose(np.concatenate(object_relative_uvs), np.concatenate(expected_object_relative_uvs), tol=gs.EPS)
 
+    # A primitive fitted to a mesh keeps the texture scaling of a mesh before MuJoCo 3.15 only
+    has_mesh_scaling = mujoco.mj_version() < 3015000
     fitted_uvs = []
     expected_fitted_uvs = []
     for name, render_size in FITTED_GEOMS:
         vgeom = vgeoms[name]
         object_xy = vgeom.init_vverts[:, :2] / np.multiply(SCALE, render_size)
-        repeat = np.divide((2.0, 2.5), render_size)
+        repeat = np.divide((2.0, 2.5), render_size if has_mesh_scaling else 1.0)
         fitted_uvs.append(vgeom.uvs)
         expected_fitted_uvs.append(
             np.column_stack((0.5 * repeat[0] * object_xy[:, 0] - 0.5, -0.5 * repeat[1] * object_xy[:, 1] - 0.5))
@@ -906,9 +909,9 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
     assert_equal(collision_texture.image_array, vgeoms["box_uniform"].vmesh.surface.diffuse_texture.image_array)
 
     fitted_uniform = vgeoms["box_fitted"]
-    fitted_uniform_xy = fitted_uniform.init_vverts[:, :2] / np.multiply(SCALE, (1.0, 2.0))
+    fitted_uniform_xy = fitted_uniform.init_vverts[:, :2] / ((1.0, 2.0) if has_mesh_scaling else 1.0)
     expected_fitted_uniform_uvs = np.column_stack(
-        (SCALE * fitted_uniform_xy[:, 0] - 0.5, -1.25 * SCALE * fitted_uniform_xy[:, 1] - 0.5)
+        (fitted_uniform_xy[:, 0] - 0.5, -1.25 * fitted_uniform_xy[:, 1] - 0.5)
     )
     assert_allclose(fitted_uniform.uvs, expected_fitted_uniform_uvs, tol=gs.EPS)
 

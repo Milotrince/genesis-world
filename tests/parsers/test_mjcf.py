@@ -127,26 +127,31 @@ def check_parity(mjcf, show_viewer, tol):
         )
         scene.build(n_envs=2)
         entity.set_dofs_velocity(qvel)
-        for i_a in range(mj_model.nu):
+        ctrls_idx, outs_idx = np.arange(mj_model.nu), np.arange(mj_model.nu)
+        if mujoco.mj_version() >= 3011000:
+            ctrls_idx, outs_idx = mj_model.actuator_ctrladr, mj_model.actuator_outadr
+        # Genesis ignores the actuators that take several controls
+        actuators_idx = np.flatnonzero(np.diff(ctrls_idx, append=mj_model.nu) == 1)
+        for i_a, i_ctrl, i_out in zip(actuators_idx, ctrls_idx[actuators_idx], outs_idx[actuators_idx], strict=True):
             joints_idx = mj_model.actuator_trnid[i_a, 0]
-            gear = mj_model.actuator_gear[i_a, 0]
+            gear = mj_model.actuator_gear[i_out, 0]
             if mj_model.actuator_trntype[i_a] == mujoco.mjtTrn.mjTRN_TENDON:
                 wraps_start = mj_model.tendon_adr[joints_idx]
                 joints_idx = mj_model.wrap_objid[wraps_start : wraps_start + mj_model.tendon_num[joints_idx]]
             elif mj_model.jnt_type[joints_idx] == mujoco.mjtJoint.mjJNT_FREE:
-                gear = mj_model.actuator_gear[i_a]
+                gear = mj_model.actuator_gear[i_out]
             elif mj_model.jnt_type[joints_idx] == mujoco.mjtJoint.mjJNT_BALL:
-                gear = mj_model.actuator_gear[i_a, :3]
+                gear = mj_model.actuator_gear[i_out, :3]
             dofs_idx = np.atleast_1d(mj_model.jnt_dofadr[joints_idx])
             if np.ndim(gear):
                 dofs_idx = dofs_idx + np.arange(len(gear))
             if mj_model.actuator_biastype[i_a] == mujoco.mjtBias.mjBIAS_NONE:
-                entity.control_dofs_force(gear * mj_model.actuator_gainprm[i_a, 0] * mj_data.ctrl[i_a], dofs_idx)
+                entity.control_dofs_force(gear * mj_model.actuator_gainprm[i_a, 0] * mj_data.ctrl[i_ctrl], dofs_idx)
             else:
                 # The target of a position feedback is relative to the initial position
-                target = mj_data.ctrl[i_a]
+                target = mj_data.ctrl[i_ctrl]
                 if abs(mj_model.actuator_biasprm[i_a, 1]) > 0.0:
-                    target = target - mj_model.actuator_length0[i_a]
+                    target = target - mj_model.actuator_length0[i_out]
                 entity.control_dofs_position(target, dofs_idx)
         for step_qpos_mj in np.stack(qpos_mj if is_heterogeneous else qpos_mj[-1:], axis=1):
             scene.step()
@@ -284,14 +289,19 @@ def test_actuator_attributes(mjcf, add_arm, check_parity, tol):
         for j, coef in enumerate(coefs):
             add_arm(f"tendon_{i}_joint_{j}", ref="0" if j else "0.2")
             ET.SubElement(tendon, "joint", joint=f"tendon_{i}_joint_{j}", coef=coef)
-    # A tendon may list a joint several times
+    # A tendon may list a joint several times before MuJoCo 3.17
     add_arm("repeated")
     tendon = ET.SubElement(mjcf.find("tendon"), "fixed", name="repeated_tendon")
-    for coef in ("0.5", "1"):
+    for coef in ("0.5", "1") if mujoco.mj_version() < 3017000 else ("1.5",):
         ET.SubElement(tendon, "joint", joint="repeated", coef=coef)
     baseline = ET.fromstring(ET.tostring(mjcf))
 
     actuator = mjcf.find("actuator")
+    # An actuator taking several controls shifts those of the next ones. It applies no force, since Genesis ignores it.
+    n_ignored_ctrls = 0
+    if mujoco.mj_version() >= 3011000:
+        ET.SubElement(actuator, "orientation", joint="ball", kp="0")
+        n_ignored_ctrls = 3
     for i, (actuator_type, attributes, _) in enumerate(actuators):
         ET.SubElement(actuator, actuator_type, attributes, joint=f"joint_{i}")
     ET.SubElement(actuator, "position", jointinparent="in_parent", kp="5", kv="0.2")
@@ -315,7 +325,16 @@ def test_actuator_attributes(mjcf, add_arm, check_parity, tol):
     scene, entity, *_ = check_parity(
         baseline=baseline,
         ctrl=np.array(
-            [*(ctrl for *_, ctrl in actuators), 0.5, *shared_ctrl, 0.5, 0.5, *(0.5 for _ in tendons_coef), 0.5]
+            [
+                *(0.0 for _ in range(n_ignored_ctrls)),
+                *(ctrl for *_, ctrl in actuators),
+                0.5,
+                *shared_ctrl,
+                0.5,
+                0.5,
+                *(0.5 for _ in tendons_coef),
+                0.5,
+            ]
         ),
     )
 
@@ -401,7 +420,8 @@ def test_contact_attributes(mjcf, check_parity, tol):
             (dict(friction="0.05", priority="1"), dict()),
             (dict(), dict(friction="0.05", priority="1")),
             (dict(), dict(solref="0.2 1", priority="1")),
-            (dict(), dict(solref="0.2 1", solmix="19")),
+            # A geom has a weight of its own before MuJoCo 4.1
+            (dict(), dict(solref="0.2 1", **(dict(solmix="19") if mujoco.mj_version() < 4001000 else dict()))),
             # Two values of opposite signs stand for the default
             (dict(solref="0.2 1"), dict(solref="-1000", priority="1", friction="0.05")),
             # The coefficient of a geom applies as soon as the condim of the other one asks for it
@@ -468,11 +488,12 @@ def test_contact_attributes(mjcf, check_parity, tol):
 
 def test_macro_elements(mjcf, check_parity):
     worldbody = mjcf.find("worldbody")
-    cable = ET.SubElement(
-        worldbody, "composite", type="cable", curve="s 0 0", count="6 1 1", size="0.5", initial="none"
-    )
-    ET.SubElement(cable, "joint", kind="main", damping="0.01")
-    ET.SubElement(cable, "geom", type="capsule", size="0.01", contype="0", conaffinity="0")
+    if mujoco.mj_version() < 4000000:
+        cable = ET.SubElement(
+            worldbody, "composite", type="cable", curve="s 0 0", count="6 1 1", size="0.5", initial="none"
+        )
+        ET.SubElement(cable, "joint", kind="main", damping="0.01")
+        ET.SubElement(cable, "geom", type="capsule", size="0.01", contype="0", conaffinity="0")
     replicate = ET.SubElement(worldbody, "replicate", count="3", offset="0 0.5 0")
     frame = ET.SubElement(replicate, "frame", pos="0 1 1", euler="0 0.5 0")
     body = ET.SubElement(frame, "body")
